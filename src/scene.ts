@@ -1,0 +1,690 @@
+import { calm, eachFrame, fitCanvas } from './kit/frame.ts'
+import { clamp, ease, lerp } from './kit/maths.ts'
+import { flood, runs, settle, type Maze } from './maze.ts'
+import { cast, type Echoes } from './rays.ts'
+
+/** How fast sound crosses the maze, in corridors a second. Slow enough to watch. */
+export const SPEED = 6.5
+const WALK = 1.85
+const SIZE = 0.17
+const BOUNCES = 5
+const FLOATS = 5
+const WAVE = 4
+/** Length of the ripple behind the front of a ping. */
+const TAIL = 0.34
+
+type Colour = readonly [number, number, number]
+const BONE: Colour = [0.93, 0.9, 0.82]
+const GOLD: Colour = [1, 0.72, 0.32]
+const RED: Colour = [1, 0.2, 0.12]
+
+export interface Heard {
+  /** Direction from you, in corridors: right and down are positive. */
+  x: number
+  y: number
+}
+
+export interface Tell {
+  ping: (count: number, echoes: Array<{ pan: number; far: number }>) => void
+  step: (pan: number) => void
+  bump: () => void
+  stalk: (at: Heard) => void
+  frame: (exit: Heard, hunter: Heard | null) => void
+  /** Where a finger is steering from, and which way. Null when it lets go. */
+  stick: (at: { x: number; y: number; dx: number; dy: number } | null) => void
+  out: (pings: number, seconds: number) => void
+  caught: () => void
+}
+
+export interface Scene {
+  /** Sends out a ping from wherever you are. */
+  ping: () => void
+  /** Stops time while a sheet is open. */
+  pause: (paused: boolean) => void
+  dispose: () => void
+}
+
+const wallShader = `#version 300 es
+in vec2 spot; in float across; in float far; in float strength;
+uniform vec4 view; uniform float front;
+out float v_across; out float v_age; out float v_strength;
+void main() {
+  v_across = across; v_age = (front - far) / ${SPEED.toFixed(1)}; v_strength = strength;
+  gl_Position = vec4(spot * view.xy + view.zw, 0., 1.);
+}`
+const wallPaint = `#version 300 es
+precision mediump float;
+in float v_across; in float v_age; in float v_strength;
+uniform vec3 colour; uniform float fade;
+out vec4 paint;
+void main() {
+  if (v_age < 0.) discard;
+  float edge = 1. - smoothstep(.05, .13, v_across);
+  float wash = pow(1. - v_across, 3.) * .3;
+  float light = v_strength * (edge + wash) * (exp(-v_age / fade) + .9 * exp(-v_age * 7.)) * smoothstep(0., .03, v_age);
+  paint = vec4(colour * light, 1.);
+}`
+const softShader = `#version 300 es
+in vec2 spot; in float along; in float strength;
+uniform vec4 view;
+out float v_along; out float v_strength;
+void main() { v_along = along; v_strength = strength; gl_Position = vec4(spot * view.xy + view.zw, 0., 1.); }`
+const softPaint = `#version 300 es
+precision mediump float;
+in float v_along; in float v_strength;
+uniform vec3 colour;
+out vec4 paint;
+void main() {
+  float line = smoothstep(.74, .96, v_along);
+  paint = vec4(colour * v_strength * (line * 1.15 + v_along * v_along * .16), 1.);
+}`
+const dotShader = `#version 300 es
+in vec2 corner;
+uniform vec4 view; uniform vec3 place;
+out vec2 v_corner;
+void main() { v_corner = corner; gl_Position = vec4((place.xy + corner * place.z) * view.xy + view.zw, 0., 1.); }`
+const dotPaint = `#version 300 es
+precision mediump float;
+in vec2 v_corner;
+uniform vec3 colour; uniform vec2 shape;
+out vec4 paint;
+void main() {
+  float r = length(v_corner);
+  float core = 1. - smoothstep(shape.x - .02, shape.x + .02, r);
+  float glow = pow(max(0., 1. - r), 3.) * shape.y;
+  paint = vec4(colour * (core + glow), 1.);
+}`
+
+interface Pulse {
+  echoes: Echoes
+  begun: number
+  colour: Colour
+  power: number
+  fade: number
+  reach: number
+  wave: boolean
+  buffer: WebGLBuffer | null
+  array: WebGLVertexArrayObject | null
+  corners: number
+  /** Which stretch of each ray the front and the tail are on. */
+  lead: Uint8Array
+  trail: Uint8Array
+}
+
+export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell): Scene | null {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power' })
+  if (!gl) return null
+  const still = calm()
+
+  let width = 1
+  let height = 1
+  const unfit = fitCanvas(canvas, (w, h) => {
+    width = w
+    height = h
+  })
+
+  // Everything on the graphics card, made again if the browser takes it away.
+  let walls: WebGLProgram
+  let soft: WebGLProgram
+  let dots: WebGLProgram
+  let quad: WebGLVertexArrayObject
+  let waveBuffer: WebGLBuffer
+  let waveArray: WebGLVertexArrayObject
+  let indices: WebGLBuffer
+  let ready = false
+  let made: Array<() => void> = []
+  const places = new Map<string, WebGLUniformLocation | null>()
+  const uniform = (program: WebGLProgram, which: string, name: string) => {
+    const key = `${which} ${name}`
+    if (!places.has(key)) places.set(key, gl.getUniformLocation(program, name))
+    return places.get(key)!
+  }
+
+  function program(vertex: string, fragment: string, names: string[]) {
+    const whole = gl!.createProgram()!
+    for (const [type, source] of [[gl!.VERTEX_SHADER, vertex], [gl!.FRAGMENT_SHADER, fragment]] as const) {
+      const shader = gl!.createShader(type)!
+      gl!.shaderSource(shader, source)
+      gl!.compileShader(shader)
+      if (!gl!.getShaderParameter(shader, gl!.COMPILE_STATUS) && !gl!.isContextLost()) throw new Error(gl!.getShaderInfoLog(shader) ?? 'shader')
+      gl!.attachShader(whole, shader)
+      gl!.deleteShader(shader)
+    }
+    names.forEach((name, i) => gl!.bindAttribLocation(whole, i, name))
+    gl!.linkProgram(whole)
+    made.push(() => gl!.deleteProgram(whole))
+    return whole
+  }
+
+  const MOST = 16000
+  function buffer() {
+    const fresh = gl!.createBuffer()!
+    made.push(() => gl!.deleteBuffer(fresh))
+    return fresh
+  }
+  function vertexArray() {
+    const fresh = gl!.createVertexArray()!
+    made.push(() => gl!.deleteVertexArray(fresh))
+    return fresh
+  }
+  function setUp() {
+    places.clear()
+    made = []
+    walls = program(wallShader, wallPaint, ['spot', 'across', 'far', 'strength'])
+    soft = program(softShader, softPaint, ['spot', 'along', 'strength'])
+    dots = program(dotShader, dotPaint, ['corner'])
+    quad = vertexArray()
+    gl!.bindVertexArray(quad)
+    gl!.bindBuffer(gl!.ARRAY_BUFFER, buffer())
+    gl!.bufferData(gl!.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl!.STATIC_DRAW)
+    gl!.enableVertexAttribArray(0)
+    gl!.vertexAttribPointer(0, 2, gl!.FLOAT, false, 0, 0)
+    // Every quad uses the same pattern of corners.
+    const order = new Uint16Array((MOST / 4) * 6)
+    for (let i = 0; i < MOST / 4; i++) order.set([0, 1, 2, 2, 1, 3].map((k) => i * 4 + k), i * 6)
+    indices = buffer()
+    waveArray = vertexArray()
+    gl!.bindVertexArray(waveArray)
+    gl!.bindBuffer(gl!.ELEMENT_ARRAY_BUFFER, indices)
+    gl!.bufferData(gl!.ELEMENT_ARRAY_BUFFER, order, gl!.STATIC_DRAW)
+    waveBuffer = buffer()
+    gl!.bindBuffer(gl!.ARRAY_BUFFER, waveBuffer)
+    gl!.bufferData(gl!.ARRAY_BUFFER, waves.byteLength, gl!.DYNAMIC_DRAW)
+    gl!.enableVertexAttribArray(0)
+    gl!.vertexAttribPointer(0, 2, gl!.FLOAT, false, WAVE * 4, 0)
+    for (const i of [1, 2]) {
+      gl!.enableVertexAttribArray(i)
+      gl!.vertexAttribPointer(i, 1, gl!.FLOAT, false, WAVE * 4, 4 + i * 4)
+    }
+    gl!.bindVertexArray(null)
+    gl!.enable(gl!.BLEND)
+    gl!.blendFunc(gl!.ONE, gl!.ONE)
+    ready = true
+  }
+
+  /** How long the walls stay lit after a ping. Later levels give you less time to look. */
+  const memory = Math.max(1, 1.9 - maze.level * 0.07)
+  const waves = new Float32Array(MOST * WAVE)
+  const pulses: Pulse[] = []
+
+  function upload(data: Float32Array) {
+    const array = gl!.createVertexArray()
+    const buffer = gl!.createBuffer()
+    gl!.bindVertexArray(array)
+    gl!.bindBuffer(gl!.ELEMENT_ARRAY_BUFFER, indices)
+    gl!.bindBuffer(gl!.ARRAY_BUFFER, buffer)
+    gl!.bufferData(gl!.ARRAY_BUFFER, data, gl!.STATIC_DRAW)
+    for (const [i, size, from] of [[0, 2, 0], [1, 1, 8], [2, 1, 12], [3, 1, 16]]) {
+      gl!.enableVertexAttribArray(i)
+      gl!.vertexAttribPointer(i, size, gl!.FLOAT, false, FLOATS * 4, from)
+    }
+    gl!.bindVertexArray(null)
+    return { array, buffer }
+  }
+
+  /** Lights the walls between neighbouring rays that hit the same surface. */
+  function paintWalls({ rays, bounces, x, y, far, wall, nx, ny, count }: Echoes, power: number, reach: number) {
+    const data: number[] = []
+    const wash = 0.34
+    for (let b = 0; b < bounces; b++)
+      for (let ray = 0; ray < rays; ray++) {
+        const next = (ray + 1) % rays
+        if (count[ray] <= b || count[next] <= b) continue
+        const [i, j] = [ray * bounces + b, next * bounces + b]
+        if (wall[i] !== wall[j] || (b && wall[i - 1] !== wall[j - 1])) continue
+        if (Math.abs(x[i] - x[j]) + Math.abs(y[i] - y[j]) > 1.3) continue
+        for (const k of [i, j]) {
+          const strength = power * 0.64 ** b * Math.exp(-far[k] / 10) * clamp((reach - far[k]) * 1.5)
+          data.push(x[k], y[k], 0, far[k], strength, x[k] + nx[k] * wash, y[k] + ny[k] * wash, 1, far[k], strength)
+        }
+      }
+    return new Float32Array(data.slice(0, MOST * FLOATS))
+  }
+
+  function send(x: number, y: number, now: number, { rays = 900, bounces = BOUNCES, reach = 22, power = 1, fade = 1.7, colour = BONE, wave = true } = {}) {
+    const echoes = cast(maze, x, y, rays, bounces, reach)
+    const data = paintWalls(echoes, power, reach)
+    const { array, buffer } = ready ? upload(data) : { array: null, buffer: null }
+    pulses.push({ echoes, begun: now, colour, power, fade, reach, wave, array, buffer, corners: data.length / FLOATS, lead: new Uint8Array(rays), trail: new Uint8Array(rays) })
+    if (pulses.length > 44) drop(pulses.shift()!)
+    return echoes
+  }
+
+  function drop({ buffer, array }: Pick<Pulse, 'buffer' | 'array'>) {
+    gl!.deleteBuffer(buffer)
+    gl!.deleteVertexArray(array)
+  }
+
+  /** The moving ring: a thin ripple that folds back on itself at every wall. */
+  function ring({ echoes, power, reach, lead, trail }: Pulse, front: number, origin: readonly [number, number]) {
+    const { rays, bounces, x, y, far, wall, count } = echoes
+    const back = Math.max(0, front - TAIL)
+    // Moves a ray's marker on to the stretch that holds `at`, and works out the place.
+    const place = (ray: number, seg: Uint8Array, at: number, out: Float32Array) => {
+      const base = ray * bounces
+      while (seg[ray] < count[ray] && far[base + seg[ray]] < at) seg[ray]++
+      const s = seg[ray]
+      if (s >= count[ray]) return false
+      const [ax, ay, af] = s ? [x[base + s - 1], y[base + s - 1], far[base + s - 1]] : [origin[0], origin[1], 0]
+      const t = (at - af) / (far[base + s] - af || 1)
+      out[ray * 2] = ax + (x[base + s] - ax) * t
+      out[ray * 2 + 1] = ay + (y[base + s] - ay) * t
+      return true
+    }
+    for (let ray = 0; ray < rays; ray++) good[ray] = Number(place(ray, lead, front, heads)) & Number(place(ray, trail, back, tails))
+    let n = 0
+    const put = (px: number, py: number, along: number, strength: number) => {
+      waves[n * WAVE] = px
+      waves[n * WAVE + 1] = py
+      waves[n * WAVE + 2] = along
+      waves[n * WAVE + 3] = strength
+      n++
+    }
+    const loud = power * Math.exp(-front / 6) * clamp((reach - front) * 0.8)
+    for (let ray = 0; ray < rays && n < MOST - 8; ray++) {
+      const next = (ray + 1) % rays
+      const [s, t] = [lead[ray], trail[ray]]
+      if (!good[ray] || !good[next] || s !== lead[next] || t !== trail[next] || s - t > 1) continue
+      const [i, j] = [ray * bounces + s - 1, next * bounces + s - 1]
+      if (s && (wall[i] !== wall[j] || (s > 1 && wall[i - 1] !== wall[j - 1]))) continue
+      const strength = loud * 0.52 ** s
+      put(heads[ray * 2], heads[ray * 2 + 1], 1, strength)
+      put(heads[next * 2], heads[next * 2 + 1], 1, strength)
+      if (s > t) {
+        // Part of the ripple has bounced and the rest hasn't reached the wall yet.
+        const [a, b] = [(far[i] - back) / TAIL, (far[j] - back) / TAIL]
+        put(x[i], y[i], a, strength)
+        put(x[j], y[j], b, strength)
+        put(x[i], y[i], a, strength / 0.52)
+        put(x[j], y[j], b, strength / 0.52)
+      }
+      put(tails[ray * 2], tails[ray * 2 + 1], 0, s > t ? strength / 0.52 : strength)
+      put(tails[next * 2], tails[next * 2 + 1], 0, s > t ? strength / 0.52 : strength)
+    }
+    return n
+  }
+  const heads = new Float32Array(1800)
+  const tails = new Float32Array(1800)
+  const good = new Uint8Array(900)
+
+  // You, the way out, and whatever else is in here.
+  const you = { x: maze.start[0], y: maze.start[1] }
+  const look = { x: you.x, y: you.y, zoom: 0 }
+  const origins = new WeakMap<Pulse, readonly [number, number]>()
+  let clock = 0
+  let pings = 0
+  let begun = -1
+  let lastPing = -9
+  let walked = 0
+  let foot = 1
+  let bumped = 0
+  let over: 'out' | 'caught' | null = null
+  let ended = 0
+  let nextPulse = 2.2
+  let opened = false
+  let paused = false
+  const track: number[] = [you.x, you.y]
+  const spots: Array<[number, number]> = []
+  let trackBuffer: { array: WebGLVertexArrayObject | null; buffer: WebGLBuffer | null; corners: number } | null = null
+  let wholeMaze: { array: WebGLVertexArrayObject | null; buffer: WebGLBuffer | null; corners: number } | null = null
+
+  const cellOf = (x: number, y: number) => clamp(Math.floor(y), 0, maze.high - 1) * maze.wide + clamp(Math.floor(x), 0, maze.wide - 1)
+  const hunter = maze.den ? { x: maze.den[0], y: maze.den[1], goal: -1, steps: flood(maze, 0), seen: 0, walked: 0, pace: Math.min(1.35, 0.8 + (maze.level - 6) * 0.06) } : null
+
+  function clearView(x1: number, y1: number, x2: number, y2: number) {
+    const far = Math.hypot(x2 - x1, y2 - y1)
+    // Sound needs a clear line to show you something, so look along it a little at a time.
+    for (let i = 1, n = Math.ceil(far / 0.08); i < n; i++) {
+      const [ax, ay, bx, by] = [lerp(x1, x2, (i - 1) / n), lerp(y1, y2, (i - 1) / n), lerp(x1, x2, i / n), lerp(y1, y2, i / n)]
+      const [a, b] = [cellOf(ax, ay), cellOf(bx, by)]
+      if (a === b) continue
+      const [low, high] = [Math.min(a, b), Math.max(a, b)]
+      if (high - low === 1 ? maze.right[low] : high - low === maze.wide ? maze.below[low] : true) return false
+    }
+    return true
+  }
+
+  function ping() {
+    if (over || paused || clock - lastPing < 0.45) return
+    lastPing = clock
+    if (begun < 0) begun = clock
+    pings++
+    spots.push([you.x, you.y])
+    shout()
+    if (hunter) {
+      hunter.goal = cellOf(you.x, you.y)
+      hunter.steps = flood(maze, hunter.goal)
+    }
+  }
+
+  function shout() {
+    const echoes = send(you.x, you.y, clock, { fade: memory })
+    origins.set(pulses[pulses.length - 1], [you.x, you.y])
+    // What comes back from each direction, for the ears.
+    const sectors = Array.from({ length: 14 }, () => ({ pan: 0, far: 0, n: 0 }))
+    for (let ray = 0; ray < echoes.rays; ray++) {
+      if (!echoes.count[ray]) continue
+      const sector = sectors[Math.floor((ray / echoes.rays) * sectors.length)]
+      sector.pan += Math.cos((ray / echoes.rays) * Math.PI * 2)
+      sector.far += echoes.far[ray * echoes.bounces]
+      sector.n++
+    }
+    tell.ping(pings, sectors.filter(({ n }) => n).map(({ pan, far, n }) => ({ pan: pan / n, far: far / n })))
+  }
+
+  // Keys walk, or press and drag anywhere. A quick tap is a ping.
+  const keys = new Set<string>()
+  const stick = { id: -1, x: 0, y: 0, dx: 0, dy: 0, moved: false, at: 0 }
+  const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1] }
+  const keyOf = (event: KeyboardEvent) => (event.key.length === 1 ? event.key.toLowerCase() : event.key)
+  const keyDown = (event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('dialog[open]')) return
+    const key = keyOf(event)
+    if (key in directions) {
+      keys.add(key)
+      event.preventDefault()
+      // Whoever is walking isn't using the buttons, and space should ping again.
+      if (document.activeElement instanceof HTMLButtonElement && !over) document.activeElement.blur()
+    } else if (key === ' ' && !(event.target as Element).closest?.('button, a')) {
+      event.preventDefault()
+      if (!event.repeat) ping()
+    }
+  }
+  const keyUp = (event: KeyboardEvent) => keys.delete(keyOf(event))
+  const letGo = () => {
+    stick.id = -1
+    stick.dx = stick.dy = 0
+    tell.stick(null)
+  }
+  const forget = () => {
+    keys.clear()
+    letGo()
+  }
+  const down = (event: PointerEvent) => {
+    if (event.button > 0) return
+    // A second finger pings without stopping the walk.
+    if (stick.id >= 0) return ping()
+    Object.assign(stick, { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, moved: false, at: performance.now() })
+    canvas.setPointerCapture(event.pointerId)
+  }
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== stick.id) return
+    const [dx, dy] = [event.clientX - stick.x, event.clientY - stick.y]
+    const far = Math.hypot(dx, dy)
+    if (far > 12) stick.moved = true
+    if (!stick.moved) return
+    const push = clamp((far - 6) / 34)
+    stick.dx = (dx / far) * push
+    stick.dy = (dy / far) * push
+    // The middle follows a long drag, so turning back is always quick.
+    if (far > 64) {
+      stick.x += dx - (dx / far) * 64
+      stick.y += dy - (dy / far) * 64
+    }
+    if (!over) tell.stick({ x: stick.x, y: stick.y, dx: stick.dx, dy: stick.dy })
+  }
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== stick.id) return
+    if (!stick.moved && event.type === 'pointerup' && performance.now() - stick.at < 500) ping()
+    letGo()
+  }
+  canvas.addEventListener('pointerdown', down)
+  canvas.addEventListener('pointermove', move)
+  canvas.addEventListener('pointerup', up)
+  canvas.addEventListener('pointercancel', up)
+  addEventListener('keydown', keyDown)
+  addEventListener('keyup', keyUp)
+  addEventListener('blur', forget)
+
+  function finish(how: 'out' | 'caught') {
+    over = how
+    ended = clock
+    forget()
+    if (how === 'caught') {
+      tell.caught()
+      return
+    }
+    tell.out(pings, begun < 0 ? 0 : clock - begun)
+    // Light the whole maze, spreading out from the door.
+    const data: number[] = []
+    const put = (x: number, y: number, nx: number, ny: number, across: number) => {
+      const far = Math.hypot(x - maze.exit[0], y - maze.exit[1]) * 0.7
+      data.push(x + nx * across * 0.16, y + ny * across * 0.16, across, far, 0.62)
+    }
+    const stroke = (x1: number, y1: number, x2: number, y2: number, nx: number, ny: number) => {
+      for (const side of [1, -1]) {
+        const pieces = Math.max(1, Math.round(Math.hypot(x2 - x1, y2 - y1)))
+        for (let i = 0; i < pieces; i++)
+          for (const t of [i / pieces, (i + 1) / pieces])
+            for (const across of [0, 1]) put(lerp(x1, x2, t), lerp(y1, y2, t), nx * side, ny * side, across)
+      }
+    }
+    for (const [x1, y1, x2, y2] of runs(maze)) stroke(x1, y1, x2, y2, Number(x1 === x2), Number(y1 === y2))
+    maze.pillars.forEach((there, id) => {
+      if (!there) return
+      const [px, py] = [id % (maze.wide + 1), Math.floor(id / (maze.wide + 1))]
+      for (let i = 0; i < 20; i++) {
+        const [a, b] = [(i / 20) * Math.PI * 2, ((i + 1) / 20) * Math.PI * 2]
+        for (const angle of [a, b]) for (const across of [0, 1]) put(px + Math.cos(angle) * 0.24, py + Math.sin(angle) * 0.24, Math.cos(angle), Math.sin(angle), across)
+      }
+    })
+    wholeMaze = { ...upload(new Float32Array(data)), corners: data.length / FLOATS }
+    // And the way you came.
+    const path: number[] = []
+    let gone = 0
+    for (let i = 2; i < track.length; i += 2) {
+      const [ax, ay, bx, by] = [track[i - 2], track[i - 1], track[i], track[i + 1]]
+      const far = Math.hypot(bx - ax, by - ay) || 1
+      const [nx, ny] = [-(by - ay) / far, (bx - ax) / far]
+      for (const side of [1, -1])
+        for (const [x, y, at] of [[ax, ay, gone], [bx, by, gone + far]])
+          for (const across of [0, 1]) path.push(x + nx * side * across * 0.11, y + ny * side * across * 0.11, across * 0.8, at * 0.45, 0.8)
+      gone += far
+    }
+    trackBuffer = { ...upload(new Float32Array(path.slice(-MOST * FLOATS))), corners: Math.min(MOST, path.length / FLOATS) }
+  }
+
+  const lose = (event: Event) => {
+    event.preventDefault()
+    ready = false
+  }
+  const restore = () => {
+    // The card forgot everything. Old rings have faded by now, so only the tools are rebuilt.
+    pulses.length = 0
+    wholeMaze = null
+    trackBuffer = null
+    setUp()
+  }
+  canvas.addEventListener('webglcontextlost', lose)
+  canvas.addEventListener('webglcontextrestored', restore)
+  setUp()
+
+  const stop = eachFrame((passed) => {
+    const dt = paused ? 0 : passed
+    clock += dt
+    // One look round to begin with. It doesn't count, and nothing hears it.
+    if (!opened && clock > 0.7) {
+      opened = true
+      if (!pings) shout()
+    }
+    // Walk
+    let [dx, dy] = [stick.dx, stick.dy]
+    for (const key of keys) {
+      dx += directions[key][0]
+      dy += directions[key][1]
+    }
+    const push = Math.hypot(dx, dy)
+    if (push > 1) [dx, dy] = [dx / push, dy / push]
+    bumped = Math.max(0, bumped - dt)
+    if (!over && push > 0.02) {
+      if (begun < 0) begun = clock
+      const [ox, oy] = [you.x, you.y]
+      const [nx, ny, touched] = settle(maze, ox + dx * WALK * dt, oy + dy * WALK * dt, SIZE)
+      const went = Math.hypot(nx - ox, ny - oy)
+      you.x = nx
+      you.y = ny
+      walked += went
+      if (touched && went < WALK * dt * Math.min(1, push) * 0.45 && bumped <= 0) {
+        bumped = 0.5
+        tell.bump()
+      }
+      if (walked > 0.4) {
+        walked = 0
+        foot = -foot
+        send(you.x, you.y, clock, { rays: 240, bounces: 1, reach: 1.7, power: 0.34, fade: 0.8, wave: false })
+        tell.step(foot * 0.25)
+      }
+      if (Math.hypot(you.x - track[track.length - 2], you.y - track[track.length - 1]) > 0.14) track.push(you.x, you.y)
+      if (Math.hypot(you.x - maze.exit[0], you.y - maze.exit[1]) < 0.42) finish('out')
+    }
+
+    // The door hums, and lights whatever is close to it.
+    if (clock > nextPulse) {
+      nextPulse = clock + 2.4
+      send(maze.exit[0], maze.exit[1], clock, { rays: 300, bounces: 2, reach: 3.1, power: over === 'out' ? 0.3 : 0.62, fade: 1.3, colour: GOLD })
+      origins.set(pulses[pulses.length - 1], maze.exit)
+    }
+
+    // Whatever sleeps in here walks to the last thing it heard.
+    if (hunter && !over) {
+      hunter.seen = ease(hunter.seen, 0, 0.7, dt)
+      const cell = cellOf(hunter.x, hunter.y)
+      if (hunter.goal >= 0 && hunter.steps[cell] >= 0) {
+        let aim: [number, number] = [hunter.x, hunter.y]
+        if (hunter.steps[cell] === 0) {
+          // It has arrived. If you're still in reach, that's that.
+          aim = clearView(hunter.x, hunter.y, you.x, you.y) && Math.hypot(you.x - hunter.x, you.y - hunter.y) < 0.9 ? [you.x, you.y] : [(cell % maze.wide) + 0.5, Math.floor(cell / maze.wide) + 0.5]
+        } else {
+          const x = cell % maze.wide
+          const options = [x + 1 < maze.wide && !maze.right[cell] ? cell + 1 : -1, x > 0 && !maze.right[cell - 1] ? cell - 1 : -1, cell + maze.wide < maze.wide * maze.high && !maze.below[cell] ? cell + maze.wide : -1, cell >= maze.wide && !maze.below[cell - maze.wide] ? cell - maze.wide : -1]
+          const next = options.find((other) => other >= 0 && hunter.steps[other] === hunter.steps[cell] - 1) ?? cell
+          aim = [(next % maze.wide) + 0.5, Math.floor(next / maze.wide) + 0.5]
+        }
+        const [ax, ay] = [aim[0] - hunter.x, aim[1] - hunter.y]
+        const far = Math.hypot(ax, ay)
+        if (far > 0.02) {
+          const go = Math.min(far, hunter.pace * dt)
+          const [hx, hy] = settle(maze, hunter.x + (ax / far) * go, hunter.y + (ay / far) * go, 0.15)
+          hunter.walked += Math.hypot(hx - hunter.x, hy - hunter.y)
+          hunter.x = hx
+          hunter.y = hy
+          if (hunter.walked > 0.5) {
+            hunter.walked = 0
+            send(hunter.x, hunter.y, clock, { rays: 200, bounces: 1, reach: 1.3, power: 0.5, fade: 0.7, colour: RED, wave: false })
+            tell.stalk({ x: hunter.x - you.x, y: hunter.y - you.y })
+          }
+        }
+      }
+      if (Math.hypot(hunter.x - you.x, hunter.y - you.y) < 0.36) finish('caught')
+    }
+    tell.frame({ x: maze.exit[0] - you.x, y: maze.exit[1] - you.y }, hunter && { x: hunter.x - you.x, y: hunter.y - you.y })
+
+    if (!ready) return
+    // The camera stays with you, then pulls back to show where you've been.
+    const close = clamp(Math.sqrt(width * height) / 8.6, 66, 150)
+    // At the end the whole maze sits between the bar at the top and the panel at the bottom.
+    const [bar, panel] = [64, height < 480 ? 92 : 212]
+    const whole = Math.min((width - 48) / maze.wide, (height - bar - panel) / maze.high)
+    const done = over === 'out' ? 1 : 0
+    const aim = done ? { x: maze.wide / 2, y: maze.high / 2 + (panel - bar) / 2 / whole } : you
+    const rate = still ? 40 : done ? 2.6 : 7
+    look.x = ease(look.x, aim.x, rate, dt)
+    look.y = ease(look.y, aim.y, rate, dt)
+    look.zoom = look.zoom ? ease(look.zoom, done ? whole : close, still ? 40 : 2.4, dt) : close
+    const [sx, sy] = [(2 * look.zoom) / width, (-2 * look.zoom) / height]
+    const view = [sx, sy, -look.x * sx, -look.y * sy] as const
+
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.clearColor(0.0196, 0.0235, 0.0275, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.useProgram(walls)
+    gl.uniform4f(uniform(walls, 'wall', 'view'), ...view)
+    const dim = over === 'caught' ? 0.3 : 1
+    for (const pulse of pulses) {
+      gl.uniform1f(uniform(walls, 'wall', 'front'), (clock - pulse.begun) * SPEED)
+      gl.uniform1f(uniform(walls, 'wall', 'fade'), pulse.fade)
+      gl.uniform3f(uniform(walls, 'wall', 'colour'), pulse.colour[0] * dim, pulse.colour[1] * dim, pulse.colour[2] * dim)
+      gl.bindVertexArray(pulse.array)
+      gl.drawElements(gl.TRIANGLES, (Math.min(pulse.corners, MOST) / 4) * 6, gl.UNSIGNED_SHORT, 0)
+    }
+    if (over === 'out') {
+      gl.uniform1f(uniform(walls, 'wall', 'fade'), 400)
+      for (const [part, colour, speed] of [[wholeMaze, BONE, SPEED * 0.8], [trackBuffer, GOLD, SPEED * 1.1]] as const) {
+        if (!part) continue
+        gl.uniform1f(uniform(walls, 'wall', 'front'), still ? 999 : (clock - ended) * speed)
+        gl.uniform3f(uniform(walls, 'wall', 'colour'), ...colour)
+        gl.bindVertexArray(part.array)
+        gl.drawElements(gl.TRIANGLES, (Math.min(part.corners, MOST) / 4) * 6, gl.UNSIGNED_SHORT, 0)
+      }
+    }
+
+    gl.useProgram(soft)
+    gl.uniform4f(uniform(soft, 'soft', 'view'), ...view)
+    gl.bindVertexArray(waveArray)
+    gl.bindBuffer(gl.ARRAY_BUFFER, waveBuffer)
+    for (const pulse of pulses) {
+      const front = (clock - pulse.begun) * SPEED
+      if (!pulse.wave || front > pulse.reach) continue
+      const corners = ring(pulse, front, origins.get(pulse) ?? [0, 0])
+      if (!corners) continue
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, waves.subarray(0, corners * WAVE))
+      gl.uniform3f(uniform(soft, 'soft', 'colour'), ...pulse.colour)
+      gl.drawElements(gl.TRIANGLES, (corners / 4) * 6, gl.UNSIGNED_SHORT, 0)
+      if (hunter && !over && pulse.colour === BONE) {
+        const [ox, oy] = origins.get(pulse) ?? [0, 0]
+        const far = Math.hypot(hunter.x - ox, hunter.y - oy)
+        if (far < front && far > front - SPEED * dt * 1.5 && clearView(ox, oy, hunter.x, hunter.y)) hunter.seen = 1
+      }
+    }
+    for (let i = pulses.length - 1; i >= 0; i--) if (clock - pulses[i].begun > pulses[i].reach / SPEED + pulses[i].fade * 4) drop(pulses.splice(i, 1)[0])
+
+    gl.useProgram(dots)
+    gl.uniform4f(uniform(dots, 'dot', 'view'), ...view)
+    gl.bindVertexArray(quad)
+    const dot = (x: number, y: number, size: number, [r, g, b]: Colour, core: number, glow: number, light = 1) => {
+      gl.uniform3f(uniform(dots, 'dot', 'place'), x, y, size)
+      gl.uniform2f(uniform(dots, 'dot', 'shape'), core, glow)
+      gl.uniform3f(uniform(dots, 'dot', 'colour'), r * light, g * light, b * light)
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    }
+    const breath = still ? 0.5 : 0.5 + 0.5 * Math.sin(clock * 2.6)
+    const plain = over === 'out' || clearView(you.x, you.y, ...maze.exit)
+    const flash = Math.exp(-(clock - (nextPulse - 2.4)) * 1.6) * Number(clock > 2.2)
+    dot(...maze.exit, 0.75, GOLD, 0.16, 0.5 + breath * 0.3, Math.max(plain ? 0.9 : 0, flash * 0.9))
+    if (over === 'out') for (const [x, y] of spots) dot(x, y, 0.34, BONE, 0.14, 0.3, 0.5 * clamp((clock - ended - 0.8) * 2))
+    if (hunter && over !== 'out') {
+      const near = clamp(1.5 - Math.hypot(hunter.x - you.x, hunter.y - you.y)) * Number(clearView(you.x, you.y, hunter.x, hunter.y))
+      const light = Math.max(hunter.seen, near, over === 'caught' ? 1 : 0)
+      if (light > 0.01) {
+        dot(hunter.x, hunter.y, 0.62, RED, 0.26, 0.55, light)
+        for (const side of [-0.055, 0.055]) dot(hunter.x + side, hunter.y - 0.04, 0.05, [1, 0.9, 0.8], 0.5, 0, light)
+      }
+    }
+    const rested = clamp((clock - lastPing) / 0.45)
+    dot(you.x, you.y, 0.5, BONE, 0.2 + (1 - rested) * 0.05, 0.3 + breath * 0.08, over === 'caught' ? 0.4 : 0.95)
+    gl.bindVertexArray(null)
+  })
+
+  return {
+    ping,
+    pause(next) {
+      paused = next
+      if (next) forget()
+    },
+    dispose() {
+      stop()
+      unfit()
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerup', up)
+      canvas.removeEventListener('pointercancel', up)
+      canvas.removeEventListener('webglcontextlost', lose)
+      canvas.removeEventListener('webglcontextrestored', restore)
+      removeEventListener('keydown', keyDown)
+      removeEventListener('keyup', keyUp)
+      removeEventListener('blur', forget)
+      for (const part of [...pulses, wholeMaze, trackBuffer]) if (part) drop(part)
+      for (const remove of made) remove()
+    },
+  }
+}
