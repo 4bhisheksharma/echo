@@ -66,8 +66,12 @@ function carve(random: Random, wide: number, high: number) {
 }
 
 /** Builds a level. The same number is the same maze for everybody. */
-export function dig(level: number): Maze {
-  const random = seeded(level * 7919 + 31)
+export const dig = (level: number) => build(level, seeded(level * 7919 + 31), level < 9 ? 0 : level < 14 ? 1 : level < 21 ? 2 : 3, level < 6 ? 0 : level < 12 ? 1 : level < 19 ? 2 : level < 27 ? 3 : 4)
+
+/** A maze for two: a hunter begins in the den, and there are more ways round, so nobody is stuck in a corner. */
+export const digForTwo = (seed: number) => build(12, seeded(seed), 2, 1, 0.2)
+
+function build(level: number, random: Random, treasures: number, sleepers: number, loops = 0.07): Maze {
   const [wide, high] = sizes[Math.min(level, sizes.length) - 1]
   const { right, below } = carve(random, wide, high)
   const pillars = new Uint8Array((wide + 1) * (high + 1))
@@ -87,7 +91,7 @@ export function dig(level: number): Maze {
   // A few loops, so there's more than one way round.
   for (let cell = 0; cell < wide * high; cell++) {
     const [x, y] = [cell % wide, Math.floor(cell / wide)]
-    if (random() > 0.07) continue
+    if (random() > loops) continue
     if (random() < 0.5 && x + 1 < wide) right[cell] = 0
     else if (y + 1 < high) below[cell] = 0
   }
@@ -117,13 +121,13 @@ export function dig(level: number): Maze {
     return best
   }
   const crystals: number[] = []
-  for (let i = 0; i < (level < 9 ? 0 : level < 14 ? 1 : level < 21 ? 2 : 3); i++) {
+  for (let i = 0; i < treasures; i++) {
     // Off the way out, in dead ends where there are any, and far from each other.
     const reach = crystals.map((cell) => flood(shape, cell))
     crystals.push(choose((cell) => (cell === start || cell === exit || crystals.includes(cell) ? -99 : Math.min(steps[cell], 8) + Math.min(back[cell], 6) + (steps[cell] + back[cell] - steps[exit]) * 0.7 + Math.min(6, ...reach.map((far) => far[cell])))))
   }
   const dens: number[] = []
-  for (let i = 0; i < (level < 6 ? 0 : level < 12 ? 1 : level < 19 ? 2 : level < 27 ? 3 : 4); i++) {
+  for (let i = 0; i < sleepers; i++) {
     // Well away from where you begin and from each other, and not on the doorstep.
     const reach = dens.map((cell) => flood(shape, cell))
     dens.push(choose((cell) => (steps[cell] < 4 || dens.includes(cell) ? -99 : Math.min(steps[cell], 7) + Math.min(back[cell], 4) + Math.min(5, ...reach.map((far) => far[cell])))))

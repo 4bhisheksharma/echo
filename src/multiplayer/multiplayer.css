@@ -1,0 +1,111 @@
+.rooms {
+  --key-round: 0.25rem;
+  --edge: 1.5px solid rgb(242 239 230 / 0.45);
+  --title: 600 clamp(1.875rem, 8.5vw, 3rem) / 1.08 var(--display);
+  --trouble: #2a0f0b;
+  --trouble-ink: #ffd9cc;
+}
+
+.rooms .key {
+  border-color: var(--ink);
+}
+
+.code span,
+.wins {
+  font-weight: 500;
+}
+
+.people .set {
+  border-color: var(--gold);
+}
+
+.set .is-set {
+  color: var(--gold);
+}
+
+.hurry {
+  color: #ff6a4d;
+}
+
+.part {
+  color: var(--gold);
+}
+
+.part.hunts {
+  color: #ff6a4d;
+}
+
+/* You're standing in the middle of the screen, so the numbers cover it. */
+.count-in {
+  background: var(--ground);
+}
+
+.rooms .hint,
+.rooms .hud {
+  z-index: 3;
+}
+
+/* Over the results, which would cut it off halfway. */
+.rooms .blood {
+  z-index: 3;
+}
+
+/* The maze is lit up behind the words when a hunt is over. */
+.lobby.ended {
+  align-self: end;
+  max-width: none;
+  padding-top: 2.5rem;
+  background: linear-gradient(transparent, rgb(5 6 7 / 0.88) 2.5rem);
+  animation: rise 500ms 900ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.lobby.ended > * {
+  max-width: 32rem;
+  margin-inline: auto;
+}
+
+.lobby.ended .people {
+  margin-top: 1rem;
+}
+
+.lobby.ended .people li {
+  padding-block: 0.625rem;
+}
+
+.lobby.ended .role {
+  padding: 0;
+}
+
+.lobby.ended .choices {
+  margin-top: 1rem;
+}
+
+.lobby.ended .wins {
+  font-size: 2.25rem;
+}
+
+.rooms .hud .count {
+  min-width: 4ch;
+}
+
+@media (max-height: 44rem) {
+  .lobby.ended .role {
+    font-size: 0;
+  }
+
+  .lobby.ended .role b {
+    font-size: 1rem;
+  }
+}
+
+@media (max-height: 30rem) and (min-width: 34rem) {
+  .lobby.ended {
+    justify-self: end;
+    align-self: stretch;
+    display: grid;
+    align-content: center;
+    width: 52%;
+    padding-top: 0.5rem;
+    background: linear-gradient(90deg, transparent, rgb(5 6 7 / 0.9) 2.5rem);
+  }
+}

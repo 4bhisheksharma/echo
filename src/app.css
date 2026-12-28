@@ -288,8 +288,7 @@ body {
 /* Phones held sideways: words on one side, buttons on the other. */
 @media (max-height: 30rem) {
   .hint {
-    bottom: calc(1.375rem + env(safe-area-inset-bottom));
-    padding: 0 9rem;
+    bottom: calc(3.25rem + env(safe-area-inset-bottom));
     font-size: 1.125rem;
   }
 

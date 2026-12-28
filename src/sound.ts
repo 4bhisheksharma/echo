@@ -231,3 +231,34 @@ export function startSound() {
     }
   })
 }
+
+/** Somebody else's ping, from over there. A hunter's is low and rough. */
+export function call({ x, y }: Heard, hunter: boolean) {
+  const far = Math.hypot(x, y)
+  play((desk) => {
+    const loud = 0.3 / (1 + far * 0.16)
+    const pan = panOf(x, y)
+    const now = desk.ctx.currentTime + 0.01
+    if (hunter) {
+      for (const [freq, gain] of [[116, 0.8], [123, 0.6]]) tone(desk, { type: 'sawtooth', freq, to: freq * 0.72, gain: loud * gain * 0.7, attack: 0.02, decay: 0.6, when: now, pan, room: 0.7 })
+      hiss(desk, { colour: 'pink', freq: 520, to: 260, q: 1.2, gain: loud, attack: 0.04, decay: 0.4, when: now, pan, room: 0.6 })
+      return
+    }
+    tone(desk, { freq: semitone(12) * 2, to: semitone(12) * 1.94, gain: loud * 0.8, attack: 0.002, decay: 0.3, when: now, pan, room: 0.8 })
+  })
+}
+
+/** Somebody else walks into a wall. */
+export function thud({ x, y }: Heard, force: number) {
+  play((desk) => {
+    const loud = (0.6 * force) / (1 + Math.hypot(x, y) * 0.25)
+    const pan = panOf(x, y)
+    tone(desk, { freq: 150, to: 66, gain: loud, attack: 0.002, decay: 0.2, pan, room: 0.6 })
+    hiss(desk, { colour: 'pink', filter: 'lowpass', freq: 1200, to: 400, gain: loud * 0.7, attack: 0.002, decay: 0.09, pan, room: 0.6 })
+  })
+}
+
+/** Somebody else's shoes, close by. */
+export function tread({ x, y }: Heard) {
+  play((desk) => hiss(desk, { colour: 'brown', filter: 'lowpass', freq: 520, gain: 0.5 / (1 + Math.hypot(x, y) * 0.5), attack: 0.004, decay: 0.07, pan: panOf(x, y), room: 0.3 }))
+}
