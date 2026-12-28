@@ -6,8 +6,6 @@
   --font: 'Jura Variable', system-ui, sans-serif;
   --display: 'Jura Variable', system-ui, sans-serif;
   --bar-weight: 600;
-  --tag: #f2efe6;
-  --tag-ink: #050607;
   --focus: #ffc46b;
   --gold: #ffc46b;
 }
@@ -130,6 +128,26 @@ body {
   font-variant-numeric: tabular-nums;
   text-shadow: 0 0 0.5rem var(--ground), 0 0 1rem var(--ground);
   pointer-events: none;
+}
+
+.crystals {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.crystals svg {
+  width: 1rem;
+  height: 1.375rem;
+  overflow: visible;
+  fill: rgb(92 184 255 / 0.12);
+  stroke: #5cb8ff;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  transition: fill 400ms;
+}
+
+.crystals [data-found] {
+  fill: #8fd0ff;
 }
 
 .level {

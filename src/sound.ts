@@ -7,7 +7,7 @@ import { SPEED, type Heard } from './scene.ts'
 setUpSound({ tail: 3.6, brightness: 0.22 })
 
 /** Where the way out and the listener are, kept up to date by the scene. */
-export const around: { exit: Heard; hunter: Heard | null; playing: boolean } = { exit: { x: 9, y: 0 }, hunter: null, playing: false }
+export const around: { exit: Heard; hunter: Heard | null; playing: boolean; shut: boolean } = { exit: { x: 9, y: 0 }, hunter: null, playing: false, shut: false }
 
 const panOf = (x: number, y: number) => clamp(x / (Math.hypot(x, y) + 0.6), -1, 1) * 0.9
 
@@ -37,10 +37,58 @@ export function step(pan: number) {
   })
 }
 
-export function bump() {
+/** You, against a stone wall: a thud, the knock of it, and the knock coming back from down the passage. */
+export function bump(force: number, pan: number) {
   play((desk) => {
-    tone(desk, { freq: 118, to: 62, gain: 0.24, attack: 0.002, decay: 0.13, room: 0.2 })
-    hiss(desk, { colour: 'pink', filter: 'lowpass', freq: 700, gain: 0.2, decay: 0.05, room: 0.2 })
+    const now = desk.ctx.currentTime + 0.005
+    tone(desk, { freq: 132, to: 58, gain: 0.5 * force, attack: 0.002, decay: 0.2, when: now, pan: pan * 0.4, room: 0.35 })
+    tone(desk, { freq: 305, to: 236, gain: 0.17 * force, attack: 0.002, decay: 0.1, when: now, pan: pan * 0.6, room: 0.5 })
+    hiss(desk, { colour: 'pink', filter: 'lowpass', freq: 1500, to: 420, gain: 0.42 * force, attack: 0.002, decay: 0.08, when: now, pan: pan * 0.6, room: 0.4 })
+    for (const [wait, loud, side] of [[0.19, 0.4, -0.7], [0.37, 0.24, 0.7], [0.62, 0.13, -0.3]]) {
+      tone(desk, { freq: 214, to: 176, gain: 0.17 * loud * force, attack: 0.006, decay: 0.12, when: now + wait, pan: side, room: 0.9 })
+      hiss(desk, { colour: 'pink', filter: 'lowpass', freq: 700, gain: 0.3 * loud * force, attack: 0.005, decay: 0.07, when: now + wait, pan: side, room: 0.9 })
+    }
+    // Bits of wall come down.
+    for (let i = 0; i < 5; i++) hiss(desk, { freq: 1900 + Math.random() * 1500, q: 2, gain: 0.03 * force, attack: 0.002, decay: 0.03, when: now + 0.16 + Math.random() * 0.35, pan: pan * 0.7, room: 0.4 })
+  })
+}
+
+/** It wakes: a long breath in, and a low growl. */
+export function wake({ x, y }: Heard) {
+  const far = Math.hypot(x, y)
+  play((desk) => {
+    const now = desk.ctx.currentTime + 0.02
+    const loud = 0.62 / (0.9 + far * 0.24)
+    const pan = panOf(x, y)
+    hiss(desk, { colour: 'pink', freq: 300, to: 760, q: 1.4, gain: loud * 0.55, attack: 0.32, decay: 0.24, when: now, pan, room: 0.6 })
+    for (const [freq, gain] of [[58, 0.5], [61.5, 0.4], [116, 0.16]]) tone(desk, { type: 'triangle', freq, to: freq * 0.76, gain: loud * gain, attack: 0.2, decay: 0.85, when: now + 0.36, pan, room: 0.6 })
+    hiss(desk, { colour: 'brown', filter: 'lowpass', freq: 380, to: 160, gain: loud * 0.5, attack: 0.16, decay: 0.7, when: now + 0.38, pan, room: 0.6 })
+  })
+}
+
+const glass = (desk: Desk, freq: number, gain: number, when: number, pan: number) => {
+  for (const [part, share, decay] of [[1, 1, 1.9], [2.76, 0.22, 0.8], [5.4, 0.05, 0.3]]) tone(desk, { freq: freq * part, gain: gain * share, attack: 0.012, decay, when, pan, room: 0.85 })
+}
+const CRYSTALS = [10, 15, 19]
+
+/** A crystal rings back when the ping reaches it. */
+export function chime({ x, y }: Heard, which: number, wait: number) {
+  play((desk) => glass(desk, semitone(CRYSTALS[which % 3]), 0.14 / (1 + Math.hypot(x, y) * 0.16), desk.ctx.currentTime + wait * 2, panOf(x, y)))
+}
+
+export function crystal(left: number) {
+  play((desk) => {
+    const now = desk.ctx.currentTime + 0.01
+    ;[10, 14, 17, 22].forEach((note, i) => glass(desk, semitone(note), 0.09, now + i * 0.09, (i - 1.5) * 0.3))
+    if (!left) pad(desk, [-14, -9, -5, 2].map(semitone), { gain: 0.05, length: 4, dark: 1300, room: 0.6 })
+  })
+}
+
+/** The door doesn't move. */
+export function locked() {
+  play((desk) => {
+    const now = desk.ctx.currentTime + 0.01
+    for (const [i, freq] of [174, 146].entries()) tone(desk, { type: 'triangle', freq, to: freq * 0.97, gain: 0.16, attack: 0.01, decay: 0.26, when: now + i * 0.2, room: 0.5 })
   })
 }
 
@@ -161,9 +209,9 @@ export function startSound() {
     let wait = 2 + random() * 3
     const timer = setInterval(() => {
       const t = ctx.currentTime
-      const { exit, hunter, playing } = around
+      const { exit, hunter, playing, shut } = around
       const far = Math.hypot(exit.x, exit.y)
-      hum.gain.setTargetAtTime(playing ? 0.34 / (1 + far * far * 0.09) + 0.012 : 0, t, 0.12)
+      hum.gain.setTargetAtTime(playing ? (0.34 / (1 + far * far * 0.09) + 0.012) * (shut ? 0.45 : 1) : 0, t, 0.12)
       veil.frequency.setTargetAtTime(240 + 1900 / (1 + far * 0.75), t, 0.12)
       side.pan.setTargetAtTime(panOf(exit.x, exit.y), t, 0.08)
       const gap = hunter ? Math.hypot(hunter.x, hunter.y) : 99

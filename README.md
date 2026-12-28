@@ -1,32 +1,31 @@
-# React + TypeScript + Vite
+<p align="center"><img src="public/favicon.svg" width="88" height="88" alt=""></p>
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+<h1 align="center">Echo</h1>
 
-Currently, two official plugins are available:
+<p align="center">Find the way out of the dark by sound<br><a href="https://echo.usethisweb.com">echo.usethisweb.com</a></p>
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+![White walls of a maze showing in the dark, and something red that has heard you](docs/wide.jpg)
 
-## React Compiler
+You’re in a maze and there’s no light at all. Make a sound, and for a moment the walls it touches glow. Then it’s dark again, and you have to remember. After a while, you’re not the only one listening.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## What you can do
 
-## Expanding the Oxlint configuration
+- Ping to see, then walk by memory
+- Find the way out with as few pings as you can
+- From level 6, stay clear of something that hears every ping and every wall you bump into
+- Creep past it, find the crystals that unlock the door, and go as deep as you like
+- Wear headphones: the echoes come from the same 900 rays that light the walls, so you can hear where they are
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+<p align="center"><img src="docs/phone-1.jpg" width="260" alt="Walls lit by sound, with the way out glowing gold"></p>
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+It works on phones, tablets and computers. All the sound is made in the browser, and the speaker button turns it off.
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Credits
+
+- Set in Jura, under the SIL Open Font License, served by way of [Fontsource](https://fontsource.org).
+
+## Licence
+
+© 2026 Abhishek Sharma. All rights reserved. See [LICENSE](LICENSE). The work of others is listed in [licences.txt](public/licences.txt).
+
+Part of [Use This Web](https://usethisweb.com), a collection of small sites.

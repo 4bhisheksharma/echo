@@ -13,15 +13,17 @@ export interface Maze {
   pillars: Uint8Array
   start: [number, number]
   exit: [number, number]
-  /** Where the listener sleeps, from level 6. */
-  den: [number, number] | null
+  /** Where the listeners sleep. One from level 6, and more of them deeper down. */
+  dens: Array<[number, number]>
+  /** What has to be found before the door opens, from level 9. */
+  crystals: Array<[number, number]>
   /** Steps along the shortest way out. */
   way: number
 }
 
 export const PILLAR = 0.24
 
-const sizes = [[3, 2], [4, 3], [4, 4], [5, 4], [5, 5], [6, 5], [6, 6], [7, 6], [7, 7], [8, 7], [8, 8], [9, 8], [9, 9], [10, 9]] as const
+const sizes = [[3, 2], [4, 3], [4, 4], [5, 4], [5, 5], [6, 5], [6, 6], [7, 6], [7, 7], [8, 7], [8, 8], [9, 8], [9, 9], [10, 9], [10, 10], [10, 10], [11, 10], [11, 11], [11, 11], [12, 11], [12, 12], [13, 12], [13, 13], [14, 13]] as const
 
 /** Steps from one cell to every other, or -1 for places that can't be reached. */
 export function flood({ wide, high, right, below }: Pick<Maze, 'wide' | 'high' | 'right' | 'below'>, from: number) {
@@ -103,18 +105,31 @@ export function dig(level: number): Maze {
   const start = any.indexOf(Math.max(...any))
   const steps = flood(shape, start)
   const exit = steps.indexOf(Math.max(...steps))
-  let den = -1
-  if (level >= 6) {
-    const back = flood(shape, exit)
-    let most = -1
+  const back = flood(shape, exit)
+  /** The best cell by some measure, with a little chance in it. */
+  const choose = (score: (cell: number) => number) => {
+    let best = -1
+    let most = -Infinity
     for (let cell = 0; cell < steps.length; cell++) {
-      // Well away from where you begin, and not on the doorstep.
-      const score = Math.min(steps[cell], 7) + Math.min(back[cell], 4) + random()
-      if (steps[cell] >= 4 && score > most) [den, most] = [cell, score]
+      const worth = score(cell) + random()
+      if (worth > most) [best, most] = [cell, worth]
     }
+    return best
+  }
+  const crystals: number[] = []
+  for (let i = 0; i < (level < 9 ? 0 : level < 14 ? 1 : level < 21 ? 2 : 3); i++) {
+    // Off the way out, in dead ends where there are any, and far from each other.
+    const reach = crystals.map((cell) => flood(shape, cell))
+    crystals.push(choose((cell) => (cell === start || cell === exit || crystals.includes(cell) ? -99 : Math.min(steps[cell], 8) + Math.min(back[cell], 6) + (steps[cell] + back[cell] - steps[exit]) * 0.7 + Math.min(6, ...reach.map((far) => far[cell])))))
+  }
+  const dens: number[] = []
+  for (let i = 0; i < (level < 6 ? 0 : level < 12 ? 1 : level < 19 ? 2 : level < 27 ? 3 : 4); i++) {
+    // Well away from where you begin and from each other, and not on the doorstep.
+    const reach = dens.map((cell) => flood(shape, cell))
+    dens.push(choose((cell) => (steps[cell] < 4 || dens.includes(cell) ? -99 : Math.min(steps[cell], 7) + Math.min(back[cell], 4) + Math.min(5, ...reach.map((far) => far[cell])))))
   }
   const middle = (cell: number): [number, number] => [(cell % wide) + 0.5, Math.floor(cell / wide) + 0.5]
-  return { level, ...shape, pillars, start: middle(start), exit: middle(exit), den: den < 0 ? null : middle(den), way: steps[exit] }
+  return { level, ...shape, pillars, start: middle(start), exit: middle(exit), dens: dens.map(middle), crystals: crystals.map(middle), way: steps[exit] }
 }
 
 /** Every straight run of wall, joined up, for drawing the whole maze at the end. */
