@@ -258,6 +258,27 @@ export function thud({ x, y }: Heard, force: number) {
   })
 }
 
+/** An ember glowing up once, close to you or over there. */
+export function throb({ x, y }: Heard) {
+  play((desk) => {
+    const far = Math.hypot(x, y)
+    const loud = 0.42 / (1 + far * far * 0.22)
+    if (loud < 0.02) return
+    const pan = panOf(x, y)
+    tone(desk, { freq: 74, to: 46, gain: loud, attack: 0.012, decay: 0.24, pan, room: 0.35 })
+    hiss(desk, { colour: 'pink', filter: 'lowpass', freq: 620, to: 260, gain: loud * 0.3, attack: 0.03, decay: 0.2, pan, room: 0.3 })
+  })
+}
+
+/** An ember changes hands: a breath of fire. */
+export function flare() {
+  play((desk) => {
+    const now = desk.ctx.currentTime + 0.01
+    hiss(desk, { colour: 'pink', freq: 420, to: 1500, q: 0.8, gain: 0.34, attack: 0.09, decay: 0.42, when: now, room: 0.5 })
+    tone(desk, { freq: 98, to: 147, gain: 0.26, attack: 0.05, decay: 0.45, when: now, room: 0.5 })
+  })
+}
+
 /** Somebody else's shoes, close by. */
 export function tread({ x, y }: Heard) {
   play((desk) => hiss(desk, { colour: 'brown', filter: 'lowpass', freq: 520, gain: 0.5 / (1 + Math.hypot(x, y) * 0.5), attack: 0.004, decay: 0.07, pan: panOf(x, y), room: 0.3 }))

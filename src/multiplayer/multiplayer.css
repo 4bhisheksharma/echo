@@ -35,6 +35,18 @@
   color: #ff6a4d;
 }
 
+/* What the other one has, in a race. */
+.crystals [data-theirs] {
+  fill: #73ffb8;
+  stroke: #73ffb8;
+}
+
+.modes [aria-pressed='true'] {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: var(--ground);
+}
+
 /* You're standing in the middle of the screen, so the numbers cover it. */
 .count-in {
   background: var(--ground);
@@ -72,12 +84,19 @@
   padding-block: 0.625rem;
 }
 
+/* Only what's next. The maze needs the room. */
 .lobby.ended .role {
   padding: 0;
+  font-size: 0;
 }
 
-.lobby.ended .choices {
-  margin-top: 1rem;
+.lobby.ended .role b {
+  font-size: 1rem;
+}
+
+.lobby.ended .choices,
+.lobby.ended .modes {
+  margin-top: 0.75rem;
 }
 
 .lobby.ended .wins {
@@ -88,17 +107,18 @@
   min-width: 4ch;
 }
 
-@media (max-height: 44rem) {
-  .lobby.ended .role {
-    font-size: 0;
-  }
-
-  .lobby.ended .role b {
-    font-size: 1rem;
+/* Short screens: the line about the chosen game says enough. */
+@media (max-height: 40rem) {
+  .lobby:not(.ended, .alone) .words .says {
+    display: none;
   }
 }
 
 @media (max-height: 30rem) and (min-width: 34rem) {
+  .rooms {
+    --title: 600 1.5rem / 1.1 var(--display);
+  }
+
   .lobby.ended {
     justify-self: end;
     align-self: stretch;

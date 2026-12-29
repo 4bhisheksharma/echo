@@ -1,6 +1,6 @@
 import { calm, eachFrame, fitCanvas } from './kit/frame.ts'
 import { clamp, ease, lerp } from './kit/maths.ts'
-import { flood, runs, settle, type Maze } from './maze.ts'
+import { flood, runs, settle, type Duels, type Maze } from './maze.ts'
 import { cast, type Echoes } from './rays.ts'
 
 /** How fast sound crosses the maze, in corridors a second. Slow enough to watch. */
@@ -22,6 +22,8 @@ const BLUE: Colour = [0.36, 0.72, 1]
 const EMBER: Colour = [1, 0.46, 0.2]
 /** What a person who hunts sees by. */
 const ROSE: Colour = [1, 0.5, 0.4]
+/** The other one, in a race. */
+const MINT: Colour = [0.45, 1, 0.72]
 
 export interface Heard {
   /** Direction from you, in corridors: right and down are positive. */
@@ -54,8 +56,15 @@ export type Noise = 'ping' | 'bump' | 'step' | 'crystal'
 
 /** Somebody else is in the maze, on a screen of their own. */
 export interface Duel {
-  /** You're the one who hunts. The door and the crystals stay hidden from you. */
+  kind: Duels
+  /** You begin where the second one does. */
+  second: boolean
+  /** You're the one who hunts, to begin with. The other one is only seen when they walk into a wall, or when your ping reaches them. */
   hunter: boolean
+  /** How close an ember is to burning out, from 0 to 1. */
+  heat?: () => number
+  /** An ember glows once, as near as this. */
+  throb?: (at: Heard) => void
   /** Where you are, in every frame. */
   moved: (x: number, y: number, creeping: boolean) => void
   /** You made a noise there. With a crystal, `force` says which one. */
@@ -71,6 +80,8 @@ export interface Duel {
 export interface Scene {
   /** The other person has moved. */
   rival: (x: number, y: number, creeping: boolean) => void
+  /** The hunting changes hands. Whoever has it now stands still for this many seconds. */
+  turn: (hunter: boolean, dazed: number) => void
   /** The other person made a noise. */
   hear: (what: Noise, x: number, y: number, force: number) => void
   /** Somebody has won. Shows the maze, and both ways through it. */
@@ -143,6 +154,8 @@ interface Pulse {
   fade: number
   reach: number
   wave: boolean
+  /** One of your own, which can find somebody. */
+  mine: boolean
   buffer: WebGLBuffer | null
   array: WebGLVertexArrayObject | null
   corners: number
@@ -155,10 +168,17 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power' })
   if (!gl) return null
   const still = calm()
-  /** The one looking for the way out. */
-  const seeks = !duel?.hunter
+  const kind = duel?.kind ?? 'hunt'
+  /** You're after the other one, and can't see them. */
+  let hunts = duel?.hunter ?? false
+  /** Somebody looks for crystals here, and it's you. */
+  const gathers = kind === 'race' || (kind === 'hunt' && !hunts)
+  /** You're looking for the way out. */
+  const seeks = kind === 'hunt' && !hunts
   /** The colour of your own pings. */
-  const voice = seeks ? BONE : ROSE
+  const voice = () => (hunts ? ROSE : BONE)
+  /** What the other one looks and sounds like to you. */
+  const theirs = () => (kind === 'race' ? MINT : hunts ? BONE : RED)
 
   let width = 1
   let height = 1
@@ -285,11 +305,11 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     return new Float32Array(data.slice(0, MOST * FLOATS))
   }
 
-  function send(x: number, y: number, now: number, { rays = 900, bounces = BOUNCES, reach = 22, power = 1, fade = 1.7, colour = voice, wave = true } = {}) {
+  function send(x: number, y: number, now: number, { rays = 900, bounces = BOUNCES, reach = 22, power = 1, fade = 1.7, colour = voice(), wave = true, mine = false } = {}) {
     const echoes = cast(maze, x, y, rays, bounces, reach)
     const data = paintWalls(echoes, power, reach)
     const { array, buffer } = ready ? upload(data) : { array: null, buffer: null }
-    pulses.push({ echoes, begun: now, colour, power, fade, reach, wave, array, buffer, corners: data.length / FLOATS, lead: new Uint8Array(rays), trail: new Uint8Array(rays) })
+    pulses.push({ echoes, begun: now, colour, power, fade, reach, wave, mine, array, buffer, corners: data.length / FLOATS, lead: new Uint8Array(rays), trail: new Uint8Array(rays) })
     if (pulses.length > 44) drop(pulses.shift()!)
     return echoes
   }
@@ -352,7 +372,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   const good = new Uint8Array(900)
 
   // You, the way out, and whatever else is in here.
-  const [bx, by] = seeks ? maze.start : maze.dens[0]
+  const [bx, by] = duel?.second ? maze.dens[0] : maze.start
   const you = { x: bx, y: by }
   const look = { x: you.x, y: you.y, zoom: 0 }
   const origins = new WeakMap<Pulse, readonly [number, number]>()
@@ -376,9 +396,12 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   let paused = false
   const track: number[] = [you.x, you.y]
   /** The other person: where they were last, and where they're drawn. */
-  const [rx, ry] = seeks ? (maze.dens[0] ?? maze.start) : maze.start
-  const rival = { x: rx, y: ry, toX: rx, toY: ry, creeping: false, seen: 0, walked: 0, track: [rx, ry] }
+  const [rx, ry] = duel?.second ? maze.start : (maze.dens[0] ?? maze.start)
+  const rival = { x: rx, y: ry, toX: rx, toY: ry, glimpse: { x: rx, y: ry }, creeping: false, seen: 0, walked: 0, track: [rx, ry] }
   /** Their pings, which show at the edge of the screen when they're further away. */
+  /** Until when an ember that has just been passed on keeps you where you are. */
+  let dazed = 0
+  let heart = 0
   const calls: Array<{ x: number; y: number; at: number; colour: Colour }> = []
   const spots: Array<[number, number]> = []
   interface Part {
@@ -423,7 +446,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     noise(you.x, you.y, 99)
     duel?.made('ping', you.x, you.y, 1)
     crystals.forEach((crystal, i) => {
-      if (crystal.found || !seeks) return
+      if (crystal.found || !gathers) return
       const far = Math.hypot(crystal.x - you.x, crystal.y - you.y)
       crystal.rings.push(clock + far / SPEED)
       tell.chime({ x: crystal.x - you.x, y: crystal.y - you.y }, i, far / SPEED)
@@ -443,7 +466,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   }
 
   function shout() {
-    const echoes = send(you.x, you.y, clock, { fade: memory })
+    const echoes = send(you.x, you.y, clock, { fade: memory, mine: true })
     origins.set(pulses[pulses.length - 1], [you.x, you.y])
     // What comes back from each direction, for the ears.
     const sectors = Array.from({ length: 14 }, () => ({ pan: 0, far: 0, n: 0 }))
@@ -460,7 +483,8 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   // Keys walk, or press and drag anywhere. A quick tap is a ping.
   const keys = new Set<string>()
   let creeping = false
-  const stick = { id: -1, x: 0, y: 0, dx: 0, dy: 0, moved: false, at: 0 }
+  // A finger's id says nothing about whether it's there: on an iPhone it can be any number, below zero too.
+  const stick = { on: false, id: 0, x: 0, y: 0, dx: 0, dy: 0, moved: false, at: 0 }
   const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1] }
   const keyOf = (event: KeyboardEvent) => (event.key.length === 1 ? event.key.toLowerCase() : event.key)
   const keyDown = (event: KeyboardEvent) => {
@@ -482,7 +506,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     keys.delete(keyOf(event))
   }
   const letGo = () => {
-    stick.id = -1
+    stick.on = false
     stick.dx = stick.dy = 0
     tell.stick(null)
   }
@@ -494,12 +518,12 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
   const down = (event: PointerEvent) => {
     if (event.button > 0) return
     // A second finger pings without stopping the walk.
-    if (stick.id >= 0) return ping()
-    Object.assign(stick, { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, moved: false, at: performance.now() })
+    if (stick.on) return ping()
+    Object.assign(stick, { on: true, id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, moved: false, at: performance.now() })
     canvas.setPointerCapture(event.pointerId)
   }
   const move = (event: PointerEvent) => {
-    if (event.pointerId !== stick.id) return
+    if (!stick.on || event.pointerId !== stick.id) return
     const [dx, dy] = [event.clientX - stick.x, event.clientY - stick.y]
     const far = Math.hypot(dx, dy)
     if (far > 12) stick.moved = true
@@ -515,7 +539,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     if (!over) tell.stick({ x: stick.x, y: stick.y, dx: stick.dx, dy: stick.dy })
   }
   const up = (event: PointerEvent) => {
-    if (event.pointerId !== stick.id) return
+    if (!stick.on || event.pointerId !== stick.id) return
     if (!stick.moved && event.type === 'pointerup' && performance.now() - stick.at < 500) ping()
     letGo()
   }
@@ -561,8 +585,9 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     })
     wholeMaze = { ...upload(new Float32Array(data)), corners: data.length / FLOATS }
     // And the way you came.
-    trails = [trail(track, seeks ? GOLD : RED)]
-    if (duel) trails.push(trail(rival.track, seeks ? RED : GOLD))
+    const hunted = kind === 'hunt' && hunts
+    trails = [trail(track, hunted ? RED : GOLD)]
+    if (duel) trails.push(trail(rival.track, hunted ? GOLD : kind === 'race' ? MINT : RED))
   }
 
   function trail(track: number[], colour: Colour) {
@@ -580,24 +605,33 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     return { ...upload(new Float32Array(path.slice(-MOST * FLOATS))), corners: Math.min(MOST, path.length / FLOATS), colour }
   }
 
-  /** A noise the other person made. A ping carries through the whole maze, and the rest only so far. */
+  /** The other one shows for a moment, where they were just then. After that they could be anywhere. */
+  function spotted(x: number, y: number) {
+    rival.seen = 1
+    rival.glimpse = { x, y }
+  }
+
+  /** A noise the other person made. A ping carries through the whole maze, and the rest only so far. Whoever hunts only sees where a wall was hit. */
   function hear(what: Noise, x: number, y: number, force: number) {
     if (over) return
     const far = Math.hypot(x - you.x, y - you.y)
     const at = { x: x - you.x, y: y - you.y }
     if (what === 'crystal') {
       crystals[force].found = true
-      calls.push({ x, y, at: clock, colour: BLUE })
+      if (!hunts) calls.push({ x, y, at: clock, colour: BLUE })
     } else if (what === 'ping') {
-      send(x, y, clock, { fade: memory, colour: seeks ? RED : BONE })
-      origins.set(pulses[pulses.length - 1], [x, y])
-      calls.push({ x, y, at: clock, colour: seeks ? RED : BONE })
-    } else if (far > (what === 'bump' ? 3 + 10 * force : 4.5)) return
+      if (!hunts) {
+        send(x, y, clock, { fade: memory, colour: theirs() })
+        origins.set(pulses[pulses.length - 1], [x, y])
+        calls.push({ x, y, at: clock, colour: theirs() })
+      }
+    } else if (far > (what === 'bump' ? 3 + 10 * force : hunts ? 2.5 : 4.5)) return
     else if (what === 'bump') {
       send(x, y, clock, { rays: 420, bounces: 2, reach: 2.4, power: 0.75 * force, fade: 0.8, colour: EMBER })
       origins.set(pulses[pulses.length - 1], [x, y])
       calls.push({ x, y, at: clock, colour: EMBER })
-    } else send(x, y, clock, { rays: 200, bounces: 1, reach: 1.3, power: 0.5, fade: 0.7, colour: seeks ? RED : BONE, wave: false })
+      spotted(x, y)
+    } else if (!hunts && kind !== 'race') send(x, y, clock, { rays: 200, bounces: 1, reach: 1.3, power: 0.5, fade: 0.7, colour: RED, wave: false })
     if (calls.length > 12) calls.shift()
     duel!.heard(what, at, force)
   }
@@ -636,9 +670,9 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     // Shift creeps: slow, but touching a wall makes no sound.
     if (creeping) [dx, dy] = [dx * 0.42, dy * 0.42]
     // On foot, somebody who hunts is a little faster.
-    const walk = seeks ? WALK : WALK * 1.1
+    const walk = clock < dazed ? 0 : hunts ? WALK * 1.1 : WALK
     leaning = Math.max(0, leaning - dt)
-    if (!over && push > 0.02) {
+    if (!over && walk && push > 0.02) {
       if (begun < 0) begun = clock
       const [ox, oy] = [you.x, you.y]
       const [wx, wy] = [ox + dx * walk * dt, oy + dy * walk * dt]
@@ -662,7 +696,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
       }
       if (Math.hypot(you.x - track[track.length - 2], you.y - track[track.length - 1]) > 0.14) track.push(you.x, you.y)
       crystals.forEach((crystal, i) => {
-        if (!seeks || crystal.found || Math.hypot(you.x - crystal.x, you.y - crystal.y) > 0.36) return
+        if (!gathers || crystal.found || Math.hypot(you.x - crystal.x, you.y - crystal.y) > 0.36) return
         crystal.found = true
         crystal.rings.push(clock)
         send(crystal.x, crystal.y, clock, { rays: 420, bounces: 3, reach: 5, power: 0.6, fade: 1.2, colour: BLUE })
@@ -694,11 +728,18 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
         if (!rival.creeping) hear('step', rival.x, rival.y, 1)
       }
       if (Math.hypot(rival.x - rival.track[rival.track.length - 2], rival.y - rival.track[rival.track.length - 1]) > 0.14) rival.track.push(rival.x, rival.y)
-      if (!over && dt && Math.hypot(rival.x - you.x, rival.y - you.y) < 0.44 && clearView(you.x, you.y, rival.x, rival.y)) duel.touched()
+      if (!over && dt && kind !== 'race' && (kind === 'hunt' || (hunts && clock > dazed)) && Math.hypot(rival.x - you.x, rival.y - you.y) < 0.44 && clearView(you.x, you.y, rival.x, rival.y)) duel.touched()
+    }
+
+    // An ember beats like a heart, and faster as it burns down.
+    if (duel?.heat && !over && dt) {
+      const before = heart
+      heart += dt * (0.9 + 3.6 * duel.heat() ** 2)
+      if (Math.floor(heart) > Math.floor(before)) duel.throb?.(hunts ? { x: 0, y: 0 } : { x: rival.x - you.x, y: rival.y - you.y })
     }
 
     // The door hums, and lights whatever is close to it.
-    if (clock > nextPulse && (seeks || over)) {
+    if (clock > nextPulse && (seeks || (over && kind === 'hunt'))) {
       nextPulse = clock + 2.4
       send(maze.exit[0], maze.exit[1], clock, { rays: 300, bounces: 2, reach: 3.1, power: over === 'out' ? 0.3 : left() ? 0.2 : 0.62, fade: 1.3, colour: GOLD })
       origins.set(pulses[pulses.length - 1], maze.exit)
@@ -752,7 +793,7 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     }
     let closest: Heard | null = null
     for (const { x, y } of hunters) if (!closest || Math.hypot(x - you.x, y - you.y) < Math.hypot(closest.x, closest.y)) closest = { x: x - you.x, y: y - you.y }
-    if (duel && seeks) closest = { x: rival.x - you.x, y: rival.y - you.y }
+    if (duel && !hunts && kind !== 'race') closest = { x: rival.x - you.x, y: rival.y - you.y }
     tell.frame({ x: maze.exit[0] - you.x, y: maze.exit[1] - you.y }, closest)
 
     if (!ready) return
@@ -812,11 +853,14 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, waves.subarray(0, corners * WAVE))
       gl.uniform3f(uniform(soft, 'soft', 'colour'), ...pulse.colour)
       gl.drawElements(gl.TRIANGLES, (corners / 4) * 6, gl.UNSIGNED_SHORT, 0)
-      if (!over && pulse.colour === voice)
+      if (!over && pulse.mine)
         for (const hunter of duel ? [rival] : hunters) {
           const [ox, oy] = origins.get(pulse) ?? [0, 0]
           const far = Math.hypot(hunter.x - ox, hunter.y - oy)
-          if (far < front && far > front - SPEED * dt * 1.5 && clearView(ox, oy, hunter.x, hunter.y)) hunter.seen = 1
+          if (far < front && far > front - SPEED * dt * 1.5 && clearView(ox, oy, hunter.x, hunter.y)) {
+            hunter.seen = 1
+            if (duel) spotted(hunter.x, hunter.y)
+          }
         }
     }
     for (let i = pulses.length - 1; i >= 0; i--) if (clock - pulses[i].begun > pulses[i].reach / SPEED + pulses[i].fade * 4) drop(pulses.splice(i, 1)[0])
@@ -839,9 +883,9 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
     const plain = over === 'out' || clearView(you.x, you.y, ...maze.exit)
     const flash = Math.exp(-(clock - (nextPulse - 2.4)) * 1.6) * Number(clock > 2.2)
     const shut = left() ? 0.4 : 1
-    if (seeks || over) dot(...maze.exit, 0.75, GOLD, left() ? 0.1 : 0.16, 0.5 + breath * 0.3, shut * Math.max(plain ? 0.9 : 0, flash * 0.9))
-    if (over === 'out') for (const [x, y] of spots) dot(x, y, 0.34, voice, 0.14, 0.3, 0.5 * clamp((clock - ended - 0.8) * 2))
-    for (const crystal of seeks || over ? crystals : []) {
+    if (seeks || (over && kind === 'hunt')) dot(...maze.exit, 0.75, GOLD, left() ? 0.1 : 0.16, 0.5 + breath * 0.3, shut * Math.max(plain ? 0.9 : 0, flash * 0.9))
+    if (over === 'out') for (const [x, y] of spots) dot(x, y, 0.34, voice(), 0.14, 0.3, 0.5 * clamp((clock - ended - 0.8) * 2))
+    for (const crystal of gathers || over ? crystals : []) {
       const close = clamp(1.7 - Math.hypot(crystal.x - you.x, crystal.y - you.y)) * Number(clearView(you.x, you.y, crystal.x, crystal.y))
       crystal.lit = ease(crystal.lit, 0, 0.9, dt)
       // One that's out of sight answers from the edge of the screen.
@@ -877,11 +921,19 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
         for (const wait of [0, 0.2]) if (age > wait) dot(cx, cy, 0.25 + (age - wait) * 1.3, colour, -0.86, 0.1, 0.9 * clamp(1 - (age - wait) / 1.2) ** 1.5)
       }
       const near = clamp(1.6 - Math.hypot(rival.x - you.x, rival.y - you.y)) * Number(clearView(you.x, you.y, rival.x, rival.y))
-      const light = over ? 1 : Math.max(rival.seen, near)
-      if (light > 0.01) body(rival.x, rival.y, !seeks ? BONE : RED, light, 0.62)
+      const light = over ? 1 : hunts ? rival.seen : Math.max(rival.seen, near)
+      const { x, y } = hunts && !over ? rival.glimpse : rival
+      if (light > 0.01) body(x, y, theirs(), light, 0.62)
+      if (duel.heat && !over) {
+        // The ember itself, on whoever has it.
+        const beat = still ? 0.5 : (1 - (heart % 1)) ** 2
+        const glow = hunts ? 1 : light
+        const holder = hunts ? you : rival
+        if (glow > 0.01) dot(holder.x, holder.y, 0.7 + beat * 0.5, EMBER, 0.05, 0.5 + beat * 0.6, glow)
+      }
     }
     const rested = clamp((clock - lastPing) / 0.45)
-    if (!seeks) body(you.x, you.y, RED, 0.95, 0.56 + (1 - rested) * 0.08)
+    if (hunts) body(you.x, you.y, RED, clock < dazed ? 0.5 : 0.95, 0.56 + (1 - rested) * 0.08)
     else dot(you.x, you.y, 0.5, BONE, 0.2 + (1 - rested) * 0.05, 0.3 + breath * 0.08, over === 'caught' ? 0.4 : 0.95)
     // Knocks go on top of everything: a flash on the wall, rings, and chips of stone.
     for (const { x, y, nx, ny, at, force } of knocks) {
@@ -906,6 +958,11 @@ export function createScene(canvas: HTMLCanvasElement, maze: Maze, tell: Tell, d
       // The first time, they're simply there.
       if (!met) Object.assign(rival, { x, y, track: [x, y] })
       met = true
+    },
+    turn(next, seconds) {
+      if (next && !hunts) dazed = clock + seconds
+      hunts = next
+      rival.seen = 0
     },
     hear,
     end() {
