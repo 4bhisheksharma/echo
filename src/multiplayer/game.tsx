@@ -1,3 +1,4 @@
+import { Steps } from '../kit/Help.tsx'
 import * as sound from '../sound.ts'
 import { Hunt } from './Hunt.tsx'
 import type { Versus } from './rooms/game.ts'
@@ -29,19 +30,16 @@ export const game: Versus = {
     },
   ],
   how: (
-    <>
-      <p>You’re both in the same maze, and neither of you can see. A ping lights up the walls for a moment. On a phone, tap to ping and drag to walk. On a computer, press space to ping and use the arrow keys.</p>
-      <p>
-        <b>Hunt.</b> The runner finds two blue crystals and leaves through the golden door, in two and a half minutes. The hunter walks a little faster and only has to touch the runner, but can’t see them. The runner shows for a moment after walking into a wall, or when the hunter’s ping reaches them. The runner sees the hunter coming when they’re close.
-      </p>
-      <p>
-        <b>Race.</b> Nobody hunts. There are five blue crystals, and the first to pick up three wins. You both see by each other’s pings.
-      </p>
-      <p>
-        <b>Hot ember.</b> One of you holds an ember, and passes it on with a touch. It burns the new hands, so they can’t move for two seconds. Nobody knows when it goes out, but it beats faster and faster. Whoever holds it then loses.
-      </p>
-      <p>Drag only a little to creep, or hold Shift: it’s slow, but you don’t make a sound when you touch a wall. Headphones help, because you can hear which side a sound comes from.</p>
-    </>
+    <Steps
+      steps={[
+        ['See', 'It’s dark for both of you. Tap or press space to light up the walls for a moment.'],
+        ['Walk', 'Drag, or use the arrow keys. Drag only a little, or hold Shift, to stay quiet.'],
+        ['Hunt', 'The runner finds two blue crystals and leaves by the golden door. The hunter has to touch them first.'],
+        ['Race', 'There are five blue crystals. The first to pick up three wins.'],
+        ['Hot ember', 'Pass the ember on with a touch. It beats faster and faster, and whoever holds it when it goes out loses.'],
+        ['Listen', 'Headphones help. You can hear which side a sound comes from.'],
+      ]}
+    />
   ),
   ending({ how, won }, round, me, other) {
     if (how === 'gone') return { title: 'Stopped halfway', text: `${other} lost the connection, so nobody won.` }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bar } from './kit/Bar.tsx'
+import { Help } from './kit/Help.tsx'
 import { Icon } from './kit/Icon.tsx'
 import { recall, remember } from './kit/memory.ts'
 import { share } from './kit/share.ts'
@@ -187,7 +188,7 @@ export default function App() {
         <button type="button" className="tool" aria-label="Start this level again" title="Start this level again" onClick={() => (sound.press(), go(level))}>
           <Icon name="restart" />
         </button>
-        <button type="button" className="tool" aria-label="About" title="About" onClick={() => setSheet('about')}>
+        <button type="button" className="tool" aria-label="Help" title="Help" onClick={() => setSheet('about')}>
           <Icon name="help" />
         </button>
       </Bar>
@@ -262,13 +263,25 @@ export default function App() {
         )}
       </main>
 
-      <Sheet open={sheet === 'about'} title="Seeing with sound" onClose={() => setSheet(null)}>
-        <p>{touch ? 'Tap to ping. Hold and drag to walk, and tap with another finger to ping as you go.' : 'Click or press space to ping. Walk with the arrow keys or WASD, or press and drag.'} The way out glows gold and hums. Try to reach it with as few pings as you can.</p>
-        <p>Each ping sends out 900 rays that bounce off the walls up to five times, and every wall lights up when the sound reaches it. The echoes you hear come from the same rays, so they arrive from the right side at the right moment. Headphones help.</p>
-        <p>Bats and dolphins find their way like this. So do some blind people, who click their tongues and listen to what comes back.</p>
-        <p>From level 6 there’s something else in the maze, and it can hear too. It gets up for every ping, and for every wall you walk into. {touch ? 'Drag only a little to creep: slow, but touching a wall then makes no sound.' : 'Hold Shift to creep: slow, but touching a wall then makes no sound.'}</p>
-        <p>From level 9 the door is locked until you’ve found the blue crystals. They ring back when a ping reaches them. Deeper down there are more of them, and more of whatever lives here.</p>
-      </Sheet>
+      <Help
+        open={sheet === 'about'}
+        title="How to play"
+        onClose={() => setSheet(null)}
+        steps={[
+          ['See', touch ? 'It’s dark. Tap to make a sound, and the walls light up.' : 'It’s dark. Click to make a sound, and the walls light up.'],
+          ['Walk', touch ? 'Hold and drag.' : 'Press and drag, or use the arrow keys.'],
+          ['Get out', 'Find the golden door. Use as few sounds as you can.'],
+          ['From level 6', 'Something in the maze can hear you. Move slowly to stay quiet.'],
+          ['From level 9', 'Find the blue crystals to unlock the door.'],
+        ]}
+        keys="space makes a sound, the arrow keys or WASD walk, and Shift walks quietly."
+        more={
+          <>
+            <p>Headphones help. The echoes come from the side the wall is on.</p>
+            <p>Bats and dolphins find their way like this. So do some blind people, who click their tongues and listen to what comes back.</p>
+          </>
+        }
+      />
 
       <Sheet open={sheet === 'levels'} title="Levels" onClose={() => setSheet(null)}>
         <ol className="levels">
