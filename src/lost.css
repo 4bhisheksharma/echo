@@ -1,0 +1,39 @@
+/* The page for addresses that lead nowhere. */
+.ring {
+  fill: none;
+  stroke: #ffc46b;
+  stroke-width: 4;
+  opacity: 0;
+  transform-origin: 100px 100px;
+  animation: sounding 4.8s infinite cubic-bezier(0.2, 0.6, 0.4, 1);
+}
+
+.ring.two {
+  animation-delay: 0.35s;
+}
+
+.ring.three {
+  animation-delay: 0.7s;
+}
+
+@keyframes sounding {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.15);
+  }
+  60%,
+  100% {
+    opacity: 0;
+    transform: scale(5);
+  }
+}
+
+.maze {
+  opacity: 0.1;
+  transition: opacity 1.6s;
+}
+
+.lost[data-on] .maze {
+  opacity: 0.5;
+  transition-duration: 250ms;
+}

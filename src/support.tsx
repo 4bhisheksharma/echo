@@ -7,6 +7,6 @@ import { Support } from './kit/Support.tsx'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Support siteName="Echo" />
+    <Support siteName="Echo" line="If you found your way out of the dark, there’s a warm plate waiting." />
   </StrictMode>,
 )
