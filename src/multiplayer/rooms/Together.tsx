@@ -217,7 +217,8 @@ function Lobby({ game, room, state }: { game: Versus; room: Room; state: State }
   const [met, setMet] = useState(Boolean(other))
   if (other && !met) setMet(true)
   const { first, mode } = upNext(state)
-  const { id: kind, says, roles } = played(game, mode)
+  const { id: kind, says, roles, choice } = played(game, mode)
+  const answer = choice?.answers.find(({ id }) => id === mode)
   const last = round && over[round.match]
   const wins = tally(state)
   const set = (seat: Seat) => agrees(people[seat], state)
@@ -279,7 +280,17 @@ function Lobby({ game, room, state }: { game: Versus; room: Room; state: State }
             </button>
           ))}
           {/* After a match they know what they've just played. */}
-          <p aria-live="polite">{(!ended || kind !== played(game, round?.mode).id) && says}</p>
+          <p aria-live="polite">{(!ended || kind !== played(game, round?.mode).id) && (answer?.says ?? says)}</p>
+        </div>
+      )}
+      {choice && (
+        <div className="modes choice" role="group" aria-labelledby="choice">
+          <b id="choice">{choice.name}</b>
+          {choice.answers.map(({ id, name }) => (
+            <button key={id} type="button" aria-pressed={id === (mode || kind)} onClick={() => (game.press(), id !== (mode || kind) && room.playAs(id))}>
+              {name}
+            </button>
+          ))}
         </div>
       )}
       <ul className="people">

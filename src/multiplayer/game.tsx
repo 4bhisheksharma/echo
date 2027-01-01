@@ -1,5 +1,6 @@
 import { Steps } from '../kit/Help.tsx'
 import * as sound from '../sound.ts'
+import { choices } from './glance.ts'
 import { Hunt } from './Hunt.tsx'
 import type { Versus } from './rooms/game.ts'
 
@@ -17,6 +18,7 @@ export const game: Versus = {
         { name: 'Runner', says: 'Find the crystals, then the door.', you: 'You’re the runner' },
         { name: 'Hunter', says: 'Listen for them, and catch them.', you: 'You’re the hunter' },
       ],
+      choice: { name: 'Runner timer', answers: choices },
     },
     { id: 'race', name: 'Race', says: 'Five crystals in the dark. The first to find three wins.' },
     {
@@ -35,6 +37,7 @@ export const game: Versus = {
         ['See', 'It’s dark for both of you. Tap or press space to light up the walls for a moment.'],
         ['Walk', 'Drag, or use the arrow keys. Drag only a little, or hold Shift, to stay quiet.'],
         ['Hunt', 'The runner finds two blue crystals and leaves by the golden door. The hunter has to touch them first.'],
+        ['Runner timer', 'Turn it on before a hunt. Every 30 or 60 seconds, the hunter sees where the runner is for a moment.'],
         ['Race', 'There are five blue crystals. The first to pick up three wins.'],
         ['Hot ember', 'Pass the ember on with a touch. It beats faster and faster, and whoever holds it when it goes out loses.'],
         ['Listen', 'Headphones help. You can hear which side a sound comes from.'],

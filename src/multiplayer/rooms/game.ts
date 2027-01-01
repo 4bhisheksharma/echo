@@ -51,11 +51,13 @@ export interface Mode {
   name: string
   says: string
   roles?: readonly [Role, Role]
+  /** One more thing to settle before this way of playing. Each answer is an id of its own, and the first is the same as `id` above. With `says`, it's said in place of the line above. */
+  choice?: { name: string; answers: ReadonlyArray<{ id: string; name: string; says?: string }> }
 }
 
 /** What this way of playing says, and who does what in it. */
-export function played({ modes, says, roles }: Versus, mode: string | undefined): { id: string; says: string; roles?: readonly [Role, Role] } {
-  return modes ? (modes.find(({ id }) => id === mode) ?? modes[0]) : { id: '', says, roles }
+export function played({ modes, says, roles }: Versus, mode: string | undefined): Omit<Mode, 'name'> {
+  return modes ? (modes.find(({ id, choice }) => id === mode || choice?.answers.some((answer) => answer.id === mode)) ?? modes[0]) : { id: '', says, roles }
 }
 
 export interface Role {

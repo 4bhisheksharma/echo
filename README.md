@@ -13,6 +13,7 @@ You’re in a maze and there’s no light at all. Make a sound, and for a moment
 - Ping to see, then walk by memory
 - Find the way out with as few pings as you can
 - From level 6, stay clear of something that hears every ping and every wall you bump into
+- Turn on a timer, and every 30 or 60 seconds it finds out where you are
 - Creep past it, find the crystals that unlock the door, and go as deep as you like
 - Wear headphones: the echoes come from the same 900 rays that light the walls, so you can hear where they are
 

@@ -107,8 +107,26 @@
   min-width: 4ch;
 }
 
+.lobby .choice {
+  margin-top: 0.75rem;
+}
+
 /* Short screens: the line about the chosen game says enough. */
 @media (max-height: 40rem) {
+  /* And where there's a timer to set as well, the roles say the rest. */
+  .modes:has(+ .choice) p {
+    display: none;
+  }
+
+  .choice ~ .people,
+  .choice ~ .choices {
+    margin-top: 0.75rem;
+  }
+
+  .choice ~ .people li {
+    padding-block: 0.625rem;
+  }
+
   .lobby:not(.ended, .alone) .words .says {
     display: none;
   }
@@ -119,6 +137,13 @@
     --title: 600 1.5rem / 1.1 var(--display);
   }
 
+  /* The game and its timer, side by side. */
+  .lobby:not(.ended) .modes {
+    display: inline-flex;
+    margin-top: 0.75rem;
+    margin-inline: 0.5rem;
+  }
+
   .lobby.ended {
     justify-self: end;
     align-self: stretch;
@@ -127,5 +152,19 @@
     width: 52%;
     padding-top: 0.5rem;
     background: linear-gradient(90deg, transparent, rgb(5 6 7 / 0.9) 2.5rem);
+  }
+
+  .lobby.ended {
+    padding-block: 0 0.5rem;
+  }
+
+  .lobby.ended .says {
+    margin-top: 0;
+  }
+
+  .lobby.ended .people,
+  .lobby.ended .choices,
+  .lobby.ended .modes {
+    margin-top: 0.5rem;
   }
 }

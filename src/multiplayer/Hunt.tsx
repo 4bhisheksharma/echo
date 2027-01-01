@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clamp } from '../kit/maths.ts'
-import { digForTwo, type Duels } from '../maze.ts'
+import { digForTwo } from '../maze.ts'
 import { createScene, type Noise, type Scene } from '../scene.ts'
 import * as sound from '../sound.ts'
+import { Watch } from '../Watch.tsx'
+import { rulesOf } from './glance.ts'
 import { beginsAt, type Playing } from './rooms/game.ts'
 import { facing, type Move, type Room, type Seat } from './rooms/room.ts'
 import { useNow } from './rooms/useNow.ts'
@@ -44,6 +46,14 @@ function Clock({ room, ends, hidden, over, onLate }: { room: Room; ends: number;
   return <p className={left <= 20 ? 'count hurry' : 'count'}>{`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`}</p>
 }
 
+/** How long until the hunter sees the runner again. Gone when that won't happen any more. */
+function Glances({ room, begins, ends, every, hunter }: { room: Room; begins: number; ends: number; every: number; hunter: boolean }) {
+  const gone = Math.max(0, useNow(room, 200) - begins)
+  const next = (Math.floor(gone / every) + 1) * every
+  if (begins + next >= ends) return null
+  return <Watch says={hunter ? 'You see them in' : 'Seen in'} seconds={Math.ceil((next - gone) / 1000)} />
+}
+
 /** One maze, two people in the dark. They hunt, race for crystals, or pass on an ember before it burns out. */
 export function Hunt({ room, round, over, other }: Playing) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -51,7 +61,7 @@ export function Hunt({ room, round, over, other }: Playing) {
   const scene = useRef<Scene>(null)
   const { match, seed, first } = round
   const { me } = room
-  const kind = (round.mode ?? 'hunt') as Duels
+  const { kind, every } = rulesOf(round.mode)
   const [maze] = useState(() => digForTwo(seed, kind))
   const all = maze.crystals.length
   const [moves, setMoves] = useState<readonly Move[]>([])
@@ -59,6 +69,8 @@ export function Hunt({ room, round, over, other }: Playing) {
   const [dark, setDark] = useState(false)
   const [heard, setHeard] = useState(false)
   const [walked, setWalked] = useState(false)
+  /** The hunter has just seen the runner. */
+  const [glanced, setGlanced] = useState(false)
   const [touch] = useState(() => matchMedia('(pointer: coarse)').matches)
   const begins = beginsAt(round)
   const ends = begins + (kind === 'ember' ? burns(seed) : LIMIT)
@@ -168,6 +180,23 @@ export function Hunt({ room, round, over, other }: Playing) {
       },
       Math.max(0, begins - room.now()),
     )
+    // Both count from the same moment, so the runner is told just when the hunter looks.
+    let look = 0
+    let blink = 0
+    const lookOut = (n: number) => {
+      const at = begins + n * every
+      if (!every || at >= ends) return
+      look = window.setTimeout(() => {
+        if (made.glance()) {
+          sound.seen()
+          setGlanced(true)
+          clearTimeout(blink)
+          blink = window.setTimeout(() => setGlanced(false), 2600)
+        }
+        lookOut(Math.max(n, Math.floor((room.now() - begins) / every)) + 1)
+      }, at - room.now())
+    }
+    lookOut(Math.max(0, Math.floor((room.now() - begins) / every)) + 1)
     const known = new Set<string>()
     const still = room.watchMoves(match, (list) => {
       for (const { key, by, what, at } of list) {
@@ -191,13 +220,15 @@ export function Hunt({ room, round, over, other }: Playing) {
     })
     return () => {
       clearTimeout(start)
+      clearTimeout(look)
+      clearTimeout(blink)
       still()
       deaf()
       around.playing = false
       scene.current = null
       made.dispose()
     }
-  }, [room, match, me, first, kind, maze, begins, ends])
+  }, [room, match, me, first, kind, maze, begins, ends, every])
 
   const late = useCallback(() => {
     if (kind === 'hunt') room.finish(facing(first), 'time')
@@ -221,7 +252,8 @@ export function Hunt({ room, round, over, other }: Playing) {
   }, [won, me, first, kind])
 
   let hint = ''
-  if (!walked) hint = touch ? 'Tap to ping. Hold and drag to walk.' : 'Press space to ping. Walk with the arrow keys.'
+  if (glanced) hint = hunter ? `${other} is there. Remember it.` : `${other} just saw where you are. Move.`
+  else if (!walked) hint = touch ? 'Tap to ping. Hold and drag to walk.' : 'Press space to ping. Walk with the arrow keys.'
   else if (kind === 'race') hint = taken.length ? '' : 'Find the blue crystals. They ring back when you ping.'
   else if (kind === 'ember') hint = hunter ? `Touch ${other} to pass the ember on.` : passes ? `${other} has the ember now. Run.` : `${other} has the ember. Keep away.`
   else if (hunter) hint = !left ? `${other} has every crystal. The door is open.` : heard ? '' : `You can’t see ${other}, until they walk into a wall or your ping reaches them.`
@@ -250,6 +282,7 @@ export function Hunt({ room, round, over, other }: Playing) {
           <p className="hint" aria-live="polite">
             <span key={hint}>{hint}</span>
           </p>
+          {every > 0 && <Glances room={room} begins={begins} ends={ends} every={every} hunter={hunter} />}
           <div className="hud">
             <Clock room={room} ends={ends} hidden={kind === 'ember'} over={over !== null} onLate={late} />
             {all > 0 && (

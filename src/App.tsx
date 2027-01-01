@@ -8,8 +8,16 @@ import { Sheet } from './kit/Sheet.tsx'
 import { dig } from './maze.ts'
 import { createScene, type Scene } from './scene.ts'
 import * as sound from './sound.ts'
+import { Watch } from './Watch.tsx'
 
 type End = { how: 'out'; pings: number; seconds: number; before: number | null } | { how: 'caught' }
+
+/** How often the things in the maze find out where you are, in seconds. */
+const timers = [0, 30, 60]
+const savedTimer = () => {
+  const every = recall('timer', 0)
+  return timers.includes(every) ? every : 0
+}
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -23,7 +31,12 @@ export default function App() {
   const canvas = useRef<HTMLCanvasElement>(null)
   const stick = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene>(null)
-  const [game, setGame] = useState(() => ({ level: asked() ?? recall('level', 1), run: 0 }))
+  const [game, setGame] = useState(() => ({ level: asked() ?? recall('level', 1), run: 0, every: savedTimer() }))
+  const [every, setEvery] = useState(game.every)
+  /** The same for the next level that starts, whether or not it could be saved. */
+  const chosen = useRef(game.every)
+  const [wait, setWait] = useState(game.every)
+  const [exposed, setExposed] = useState(false)
   const [best, setBest] = useState(() => recall<Record<string, number>>('best', {}))
   const [reached, setReached] = useState(() => recall('reached', 1))
   const [pings, setPings] = useState(0)
@@ -34,6 +47,8 @@ export default function App() {
   const [shut, setShut] = useState(false)
   const [woken, setWoken] = useState(false)
   const crystals = useMemo(() => dig(game.level).crystals.length, [game.level])
+  // Nobody is looking for you on the first levels, so there's no timer either.
+  const hunted = useMemo(() => dig(game.level).dens.length > 0, [game.level])
   // What the visitor still has to learn: how to ping, how to walk, where to go.
   const [lesson, setLesson] = useState(() => recall('lesson', 0))
   const [sheet, setSheet] = useState<'about' | 'levels' | null>(null)
@@ -51,8 +66,10 @@ export default function App() {
     setWoken(false)
     setShared('')
     setSheet(null)
+    setExposed(false)
+    setWait(chosen.current)
     remember('level', next)
-    setGame(({ run }) => ({ level: next, run: run + 1 }))
+    setGame(({ run }) => ({ level: next, run: run + 1, every: chosen.current }))
   }
 
   useEffect(() => sound.startSound(), [])
@@ -68,6 +85,7 @@ export default function App() {
 
   useEffect(() => {
     let timer = 0
+    let blink = 0
     let steps = 0
     sound.around.shut = dig(game.level).crystals.length > 0
     const learn = (stage: number) =>
@@ -139,12 +157,25 @@ export default function App() {
         setFound(true)
         timer = window.setTimeout(() => setEnd({ how: 'caught' }), 900)
       },
+      watch: game.every
+        ? {
+            every: game.every,
+            left: setWait,
+            seen() {
+              sound.seen()
+              setExposed(true)
+              clearTimeout(blink)
+              blink = window.setTimeout(() => setExposed(false), 2600)
+            },
+          }
+        : undefined,
     })
     scene.current = made
     sound.around.playing = Boolean(made)
     setDark(!made)
     return () => {
       clearTimeout(timer)
+      clearTimeout(blink)
       sound.around.playing = false
       scene.current = null
       made?.dispose()
@@ -156,6 +187,17 @@ export default function App() {
     sound.around.playing = !sheet && Boolean(scene.current) && !end
   }, [sheet, end])
 
+  function choose(next: number) {
+    sound.press()
+    remember('timer', next)
+    chosen.current = next
+    setEvery(next)
+  }
+
+  /** A new timer counts from the beginning, so the level does too. */
+  const changed = hunted && !end && !found && every !== game.every
+  const closeLevels = () => (changed ? go(level) : setSheet(null))
+
   async function send(count: number) {
     const url = `${location.href.split('#')[0]}#${level}`
     const how = await share(`I got out of level ${level} of Echo with ${plural(count, 'ping')}. It’s the same maze for everyone.`, url)
@@ -164,7 +206,8 @@ export default function App() {
 
   let hint = ''
   if (!end && !found) {
-    if (shut && left) hint = `The door is locked. Find ${left === 1 ? 'the blue crystal' : `${left} more blue crystals`}.`
+    if (exposed) hint = 'It knows where you are. Move.'
+    else if (shut && left) hint = `The door is locked. Find ${left === 1 ? 'the blue crystal' : `${left} more blue crystals`}.`
     else if (lesson === 0) hint = touch ? 'It’s pitch dark. Tap to make a sound.' : 'It’s pitch dark. Click or press space to make a sound.'
     else if (lesson === 1) hint = touch ? 'Now hold and drag to walk.' : 'Now walk with the arrow keys, or press and drag.'
     else if (lesson === 2) hint = 'Listen for the hum. The way out glows gold.'
@@ -206,6 +249,7 @@ export default function App() {
             <p className="hint" aria-live="polite">
               <span key={hint}>{hint}</span>
             </p>
+            {hunted && <Watch says={game.every ? 'Seen in' : 'Timer off'} seconds={game.every ? wait : undefined} onPress={() => (sound.press(), setSheet('levels'))} />}
             <div className="hud">
               <button type="button" className="level" onClick={() => (sound.press(), setSheet('levels'))}>
                 Level {level}
@@ -272,6 +316,7 @@ export default function App() {
           ['Walk', touch ? 'Hold and drag.' : 'Press and drag, or use the arrow keys.'],
           ['Get out', 'Find the golden door. Use as few sounds as you can.'],
           ['From level 6', 'Something in the maze can hear you. Move slowly to stay quiet.'],
+          ['Timer', 'Turn it on under Level. Every 30 or 60 seconds, it finds out where you are.'],
           ['From level 9', 'Find the blue crystals to unlock the door.'],
         ]}
         keys="space makes a sound, the arrow keys or WASD walk, and Shift walks quietly."
@@ -283,7 +328,18 @@ export default function App() {
         }
       />
 
-      <Sheet open={sheet === 'levels'} title="Levels" onClose={() => setSheet(null)}>
+      <Sheet open={sheet === 'levels'} title="Levels" onClose={closeLevels}>
+        <div className="timer" role="group" aria-labelledby="timer">
+          <b id="timer">Timer</b>
+          <div>
+            {timers.map((one) => (
+              <button key={one} type="button" aria-pressed={one === every} onClick={() => choose(one)}>
+                {one ? `${one} s` : 'Off'}
+              </button>
+            ))}
+          </div>
+          <p aria-live="polite">{changed ? `Level ${level} starts again when you close this.` : every ? 'From level 6, each time it runs out, whatever hunts you finds out where you are.' : 'Make it harder from level 6. Each time it runs out, whatever hunts you finds out where you are.'}</p>
+        </div>
         <ol className="levels">
           {Array.from({ length: Math.max(reached, level) }, (_, i) => i + 1).map((n) => (
             <li key={n}>

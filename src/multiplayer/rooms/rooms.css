@@ -254,6 +254,20 @@
   text-wrap: balance;
 }
 
+/* One more thing to settle, under the way to play. */
+.choice {
+  align-items: center;
+}
+
+.choice button {
+  padding-inline: 0.75rem;
+}
+
+.choice b {
+  margin-right: 0.25rem;
+  font-weight: 600;
+}
+
 .code {
   display: flex;
   justify-content: center;
@@ -514,6 +528,14 @@
   .modes button {
     padding-inline: 0.625rem;
     font-size: 1rem;
+  }
+
+  .choice button {
+    padding-inline: 0.5rem;
+  }
+
+  .choice b {
+    margin-right: 0;
   }
 
   .key {

@@ -248,6 +248,15 @@ export function call({ x, y }: Heard, hunter: boolean) {
   })
 }
 
+/** Somebody is seen: two low notes like a slow bell, and a breath of air. */
+export function seen() {
+  play((desk) => {
+    const now = desk.ctx.currentTime + 0.01
+    for (const [i, note] of [-2, -9].entries()) tone(desk, { freq: semitone(note), gain: 0.2, attack: 0.03, decay: 1.1, when: now + i * 0.26, room: 0.7 })
+    hiss(desk, { colour: 'pink', freq: 900, to: 340, q: 0.9, gain: 0.14, attack: 0.12, decay: 0.6, when: now, room: 0.6 })
+  })
+}
+
 /** Somebody else walks into a wall. */
 export function thud({ x, y }: Heard, force: number) {
   play((desk) => {
